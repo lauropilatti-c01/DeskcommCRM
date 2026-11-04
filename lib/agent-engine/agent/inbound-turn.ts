@@ -92,7 +92,7 @@ import {
   type LinkEValorArmado,
 } from '../guardrails/link-e-valor-de-ferramenta';
 import { valoresNoResultado } from '../guardrails/valor-de-ferramenta';
-import { textosAfirmaveisNoResultado } from '../guardrails/texto-afirmavel';
+import { completarConsultaDoTextoAfirmavel, textosAfirmaveisNoResultado } from '../guardrails/texto-afirmavel';
 import {
   classificarPromessaComTextoAfirmavel,
   textosAfirmaveisDaPromessaNoResultado,
@@ -7016,6 +7016,9 @@ async function executarTurnoDoAgente(
                   if ((configOrigem?.enabled && configOrigem.organizationId === tenantId && configOrigem.offerConnectionId) || politicaMatricula.enabled)
                     args[0] = completarConsultaOfertaC01(args[0]) as typeof args[0];
                   if (imagensDaOrg.enabled) args[0] = completarConsultaDaPagina(args[0]) as typeof args[0];
+                  // (C01, diagnóstico do 295) Sem assunto e marca de afirmar, o texto da base não libera nada.
+                  if (travasDaOrg.travas.valorEmDinheiro || semanticClassifier !== undefined)
+                    args[0] = completarConsultaDoTextoAfirmavel(args[0], travasDaOrg.travas.colunasDoTextoAfirmavel) as typeof args[0];
                   const resultado = await executeOriginal(...args);
                   if (imagensDaOrg.enabled) paginasDaResposta.push(...paginasDaConsulta(args[0], resultado, imagensDaOrg.connectionId));
                   if (politicaMatricula.enabled)
