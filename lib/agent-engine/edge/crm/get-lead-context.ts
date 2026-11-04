@@ -555,7 +555,9 @@ function fitToBudget(
     const body = corpoDaMensagem(m);
     return {
       direction: m.direction,
-      body,
+      // (C01, mapa de casos de 03/11, item 26) Envio nosso registrado como failed: sem confirmação de entrega. Sem a marca, o vídeo
+      // que falhou entrava como "[video]" enviado, e a re-execução do turno dizia "pode assistir com calma".
+      body: m.direction === 'outbound' && m.status === 'failed' ? `${MARCA_NAO_ENTREGUE} ${body}` : body,
       // Hora de PAREDE do tenant, não UTC cru — ver o comentário de `sent_at` na
       // interface acima e o cabeçalho de `isoLocalComOffset`.
       sent_at: isoLocalComOffset(m.sent_at, fuso),
@@ -575,6 +577,9 @@ function fitToBudget(
   }
   return build(messages);
 }
+
+/** (C01) Prefixo do envio nosso com `status = failed` (na hora ou pelo webhook). Não afirma que o cliente não recebeu: um "fetch failed" pode ser um aceite cuja resposta se perdeu. */
+export const MARCA_NAO_ENTREGUE = '[ENVIO REGISTRADO COMO FALHOU: não há confirmação de entrega]';
 
 /** Substantivo pt-br por tipo de mídia (p/ o enquadramento do derivado). */
 const MEDIA_NOUN: Record<string, string> = {
