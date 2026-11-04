@@ -364,18 +364,20 @@ describe.skipIf(!temAwk)("recriar o que falta: o comando INTEIRO, nunca o nome",
         env.LC_CTYPE = colacao;
       }
       env.LC_MESSAGES = "C";
+      const errFd = fs.openSync(err, "w");
       try {
         const out = execFileSync(BASH, ["-c", script], {
           encoding: "utf8",
           maxBuffer: 64 * 1024 * 1024,
           env,
-          stdio: ["ignore", "pipe", fs.openSync(err, "w")],
+          stdio: ["ignore", "pipe", errFd],
         });
         return {
           faltando: out.split("\n").map((l) => l.trim()).filter(Boolean),
           stderr: fs.readFileSync(err, "utf8"),
         };
       } finally {
+        fs.closeSync(errFd);
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
@@ -415,27 +417,21 @@ describe.skipIf(!temAwk)("recriar o que falta: o comando INTEIRO, nunca o nome",
     }
 
     /**
-     * Um locale que faz o `comm` reclamar, medido e não presumido: nem todo
-     * UTF-8 reproduz (o `C.UTF-8` ordena por bytes e é inofensivo), e a lista
-     * do que existe muda de máquina para máquina.
+     * Todos os locales candidatos, como antes. Cada um tem seu próprio caso:
+     * 285 sondas dentro de UM teste de 15 s estouravam o prazo sob carga no
+     * macOS. Separar os casos preserva a cobertura e o timeout, sem escolher
+     * um idioma arbitrário nem repetir a busca inteira em dois testes.
      */
-    function localeHostil(esperadas: string[], existentes: string[]): string | undefined {
-      let disponiveis: string[] = [];
-      try {
-        disponiveis = execFileSync("locale", ["-a"], { encoding: "utf8" })
-          .split("\n")
-          .map((l) => l.trim())
-          .filter((l) => l && !/^(C|POSIX|C\.(UTF-8|utf8))$/i.test(l));
-      } catch {
-        return undefined;
-      }
-      for (const loc of disponiveis) {
-        // Sonda: a mesma comparação SEM o pin, com o locale candidato.
-        const r = comparar(esperadas, existentes, "sort -u", semPin(linhaDeComparacao()), loc);
-        if (r.stderr.includes("not in sorted order") || r.faltando.length > 0) return loc;
-      }
-      return undefined;
+    function localesDisponiveis(): string[] {
+      return execFileSync("locale", ["-a"], { encoding: "utf8" })
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !/^(C|POSIX|C\.(UTF-8|utf8))$/i.test(l));
     }
+
+    const regras = temAwk ? esperadas() : [];
+    const noBanco = temAwk ? todasAsPoliticasDePublic() : [];
+    const locais = temAwk ? localesDisponiveis() : [];
 
     it("GUARDA DE VACUIDADE: o script tem o pin, e a linha foi achada", () => {
       // Sem este caso, um `match` que devolvesse o fallback sem pin faria os
@@ -459,42 +455,34 @@ describe.skipIf(!temAwk)("recriar o que falta: o comando INTEIRO, nunca o nome",
       for (const l of ordenacoes) expect(l).toMatch(/LC_ALL=C sort -u/);
     });
 
-    it("⛔ com o banco ÍNTEGRO, a conferência não acusa nada — em qualquer locale", () => {
-      const regras = esperadas();
-      const noBanco = todasAsPoliticasDePublic();
-      expect(regras.length).toBeGreaterThan(50); // o baseline real tem centenas
-      // A forma do banco íntegro: tudo que a régua espera ESTÁ lá, e há mais.
+    it("⛔ com o banco ÍNTEGRO, a conferência não acusa nada no ambiente padrão", () => {
+      expect(regras.length).toBeGreaterThan(50);
+      // Não trocar por listas idênticas: o banco é um SUPERCONJUNTO real.
       expect(noBanco.length).toBeGreaterThan(regras.length);
       for (const r of regras) expect(noBanco).toContain(r);
+      const r = comparar(regras, noBanco, ordenacao(), linhaDeComparacao(), undefined);
+      expect(r.stderr).not.toContain("not in sorted order");
+      expect(r.faltando).toEqual([]);
+    });
 
-      const hostil = localeHostil(regras, noBanco);
-      // O ambiente que reproduz o defeito, quando existe. Onde não existe (uma
-      // imagem sem locale UTF-8 gerado), o caso do pin segue de pé, e o PR
-      // declara o que não foi medido.
-      const locais = hostil ? [hostil, undefined] : [undefined];
-
-      for (const loc of locais) {
+    describe.each(locais)("locale %s", (loc) => {
+      it("⛔ banco ÍNTEGRO: o pin impede o alarme falso", () => {
         const r = comparar(regras, noBanco, ordenacao(), linhaDeComparacao(), loc);
         expect(r.stderr).not.toContain("not in sorted order");
         expect(r.faltando).toEqual([]);
-      }
-    });
+      });
 
-    it("⛔ SABOTAGEM: sem o pin, as mesmas listas acusam regra que existe", () => {
-      // A metade que importa: prova que o caso acima sabe ficar vermelho. Se
-      // aqui der vazio, este ambiente não exercita o defeito — e o verde do
-      // caso anterior não é prova de nada nele.
-      const regras = esperadas();
-      const noBanco = todasAsPoliticasDePublic();
-      const hostil = localeHostil(regras, noBanco);
-      if (!hostil) return; // declarado no PR: sem locale hostil, não medido
-
-      const r = comparar(regras, noBanco, "sort -u", semPin(linhaDeComparacao()), hostil);
-      expect(r.stderr).toContain("not in sorted order");
-      expect(r.faltando.length).toBeGreaterThan(0);
-      // E o que ele acusa existe de verdade no banco — é alarme falso, que é o
-      // que dói: a tela manda procurar uma regra que nunca faltou.
-      for (const f of r.faltando) expect(noBanco).toContain(f);
+      it("⛔ SABOTAGEM: sem o pin, detecta a reprodução ou declara que não a mediu", (contexto) => {
+        const r = comparar(regras, noBanco, "sort -u", semPin(linhaDeComparacao()), loc);
+        if (!r.stderr.includes("not in sorted order") && r.faltando.length === 0) {
+          contexto.skip(true, "Este locale não reproduz o defeito neste sistema");
+          return;
+        }
+        expect(r.stderr).toContain("not in sorted order");
+        expect(r.faltando.length).toBeGreaterThan(0);
+        // O alarme é falso: todas as regras acusadas existem no banco.
+        for (const f of r.faltando) expect(noBanco).toContain(f);
+      });
     });
   });
 
