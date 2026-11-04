@@ -22,9 +22,20 @@ import { GOV_AGENT_A, GOV_ORG, GOV_SESSION, GOV_VIEWER, seedGov, sql } from "./g
 const PORTA = process.env.TEST_DB_PORT ?? "54329";
 const pool = new pg.Pool({ connectionString: `postgres://postgres:postgres@127.0.0.1:${PORTA}/postgres`, max: 2 });
 
-const sessao = vi.hoisted(() => ({ userId: "" }));
+const sessao = vi.hoisted(() => ({ userId: "", antesDaTransacao: null as null | (() => Promise<void>) }));
 
-vi.mock("@/lib/agent-engine/db/request-pool", () => ({ getRequestPool: () => pool }));
+// `antesDaTransacao` roda entre a leitura do estado (fora da transação) e o `begin`: a corrida.
+vi.mock("@/lib/agent-engine/db/request-pool", () => ({
+  getRequestPool: () => ({
+    query: (...args: Parameters<typeof pool.query>) => pool.query(...args),
+    connect: async () => {
+      const gancho = sessao.antesDaTransacao;
+      sessao.antesDaTransacao = null;
+      if (gancho) await gancho();
+      return pool.connect();
+    },
+  }),
+}));
 vi.mock("@/lib/impersonate/support", () => ({ requireSupportWrite: vi.fn(async () => null) }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn(async () => undefined) }));
 vi.mock("@/lib/auth/require-role", () => ({
@@ -131,5 +142,27 @@ describe("(C01) POST /api/v1/ai/cases/:id/close no banco real", () => {
 
     expect(await fechar(caseId, GOV_AGENT_A, { note: "outra vez" })).toBe(409);
     expect(await estado(caseId)).toEqual(depois);
+  });
+
+  it("corrida: outro atendente pede informação ao cliente no meio → 409; o caso segue aguardando o cliente e o sino fica aberto", async () => {
+    const caseId = await casoAberto();
+    const AVISO = "cccccccc-8888-4000-8000-0000000000c1";
+    await pool.query(
+      `insert into agent_inbox_items (id, organization_id, kind, severity, title, body, ref_kind, ref_id, status)
+         values ($1, $2, 'other', 'warn', 'A IA pediu ajuda à equipe', 'corpo', 'agent_case', $3, 'open')
+       on conflict (id) do update set status = 'open', resolved_at = null, ref_id = excluded.ref_id`,
+      [AVISO, GOV_ORG, caseId],
+    );
+    sessao.antesDaTransacao = async () => {
+      await pool.query(`update agent_cases set status = 'awaiting_lead' where id = $1`, [caseId]);
+    };
+
+    expect(await fechar(caseId, GOV_AGENT_A, { note: "encerrar" })).toBe(409);
+    const e = await estado(caseId);
+    expect(e.status).toBe("awaiting_lead");
+    expect(e.eventos).toEqual([]);
+    expect(e.jobs).toBe(0);
+    const { rows } = await pool.query<{ status: string }>(`select status from agent_inbox_items where id = $1`, [AVISO]);
+    expect(rows[0]?.status).toBe("open");
   });
 });

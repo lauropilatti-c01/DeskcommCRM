@@ -508,7 +508,9 @@ async function encerrarChamadoComAutor(
       STATUS_DO_DESFECHO[input.desfecho],
       EVENTO_DO_DESFECHO[input.desfecho],
       input.nota,
-      OPEN_STATUSES,
+      // (C01) A pessoa só fecha o que espera a equipe, como a rota exige: a rota lê o estado
+      // fora da transação, e um "pedir informação" no meio (awaiting_lead) não pode ser fechado.
+      ['awaiting_human'],
       input.autor.userId,
     ],
   );
