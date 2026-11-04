@@ -63,12 +63,18 @@ const CORPO_DO_AVISO =
  * pedido malformado) e a OpenAI devolve 429 (o mesmo de um limite de ritmo, que
  * passa sozinho e JÁ tem a espera curta da fila).
  */
-const FRASES_DE_SEM_SALDO: ReadonlyArray<{ padrao: RegExp; provedor: 'anthropic' | 'openai' }> = [
+type ProvedorSemSaldo = 'anthropic' | 'openai' | 'openrouter';
+
+const FRASES_DE_SEM_SALDO: ReadonlyArray<{ padrao: RegExp; provedor: ProvedorSemSaldo }> = [
   { padrao: /credit balance is too low/i, provedor: 'anthropic' },
   // "You have no credits remaining. Add credits to continue using the API…" —
   // a frase que a OpenAI devolveu numa VPS em set/2026 (5–10/09 e 21/09). Sem
   // ela a espera não acontecia: ~102 mil chamadas recusadas e 17 mil `job_dead`.
   { padrao: /insufficient_quota|exceeded your current quota|no credits remaining/i, provedor: 'openai' },
+  // (C01) A OpenRouter recusa com 402 "This request requires more credits, or
+  // fewer max_tokens… can only afford N" (27/10/2026: o turno gastou as 5
+  // tentativas e morreu em vez de esperar a recarga).
+  { padrao: /requires more credits/i, provedor: 'openrouter' },
 ];
 
 /** As mensagens do erro e das causas (o SDK às vezes embrulha o erro do provedor). */
@@ -83,7 +89,7 @@ function mensagens(err: unknown): string[] {
 }
 
 /** De qual provedor é a falta de saldo — `null` quando o erro é outro. */
-export function provedorSemSaldo(err: unknown): 'anthropic' | 'openai' | null {
+export function provedorSemSaldo(err: unknown): ProvedorSemSaldo | null {
   for (const texto of mensagens(err)) {
     for (const f of FRASES_DE_SEM_SALDO) if (f.padrao.test(texto)) return f.provedor;
   }

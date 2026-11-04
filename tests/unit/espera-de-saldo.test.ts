@@ -57,6 +57,25 @@ describe("qual erro é falta de saldo", () => {
     );
   });
 
+  it("(C01) o 402 'requires more credits' da OpenRouter, solto e embrulhado no RetryError do SDK", () => {
+    // Formato da recusa da OpenRouter (worker da C01, 29/09 e 27/10/2026).
+    const OPENROUTER =
+      "This request requires more credits, or fewer max_tokens. You requested up to 16000 tokens, but can only afford 10552. To increase, visit https://openrouter.ai/settings/credits and upgrade to a paid account";
+    const solto = Object.assign(new Error(OPENROUTER), { statusCode: 402 });
+    expect(provedorSemSaldo(solto)).toBe("openrouter");
+    expect(provedorSemSaldo(new Error(`Failed after 3 attempts. Last error: ${OPENROUTER}`))).toBe("openrouter");
+    expect(provedorSemSaldo(new Error("Failed after 3 attempts", { cause: solto }))).toBe("openrouter");
+    expect(deveEsperarSaldo(criadoHa(0), solto, AGORA)).toBe(true);
+    expect(normalizarErro(solto).error_code).toBe("limite_ou_saldo");
+  });
+
+  it("(C01) outro 402 ou outra recusa da OpenRouter NÃO vira falta de saldo", () => {
+    expect(provedorSemSaldo(Object.assign(new Error("Payment Required"), { statusCode: 402 }))).toBeNull();
+    expect(provedorSemSaldo(Object.assign(new Error("Provider returned error"), { statusCode: 502 }))).toBeNull();
+    expect(provedorSemSaldo(Object.assign(new Error("No endpoints found that support tool use"), { statusCode: 404 }))).toBeNull();
+    expect(deveEsperarSaldo(criadoHa(0), Object.assign(new Error("Payment Required"), { statusCode: 402 }), AGORA)).toBe(false);
+  });
+
   it("NÃO confunde com limite de ritmo, chave recusada nem pedido malformado", () => {
     expect(provedorSemSaldo(new Error("429 rate limit reached for tokens (TPM)"))).toBeNull();
     expect(provedorSemSaldo(new Error("API key is invalid."))).toBeNull();

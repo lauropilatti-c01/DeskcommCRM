@@ -187,6 +187,13 @@ describe("(C01) (i) a régua da falha que esgota as tentativas espelha a disposi
     expect(f(ultima, new seam.LlmBudgetExceededError(), agora)).toBe(false);
     // Sem saldo, dentro da janela de espera: o job espera a recarga, sem gastar tentativa.
     expect(f(ultima, new Error("Your credit balance is too low to access the Anthropic API"), agora)).toBe(false);
+    // (C01) Idem para o 402 da OpenRouter (27/10/2026: morria nas 5 tentativas).
+    const openrouter = Object.assign(new Error("This request requires more credits, or fewer max_tokens."), { statusCode: 402 });
+    expect(f(ultima, openrouter, agora)).toBe(false);
+    // Passado o teto de 6 h, segue o caminho comum: a falha final abre o caso.
+    expect(f(ultima, openrouter, new Date("2026-10-04T18:00:01Z").getTime())).toBe(true);
+    // Outro 402 continua sendo a falha final.
+    expect(f(ultima, Object.assign(new Error("Payment Required"), { statusCode: 402 }), agora)).toBe(true);
   });
 });
 
