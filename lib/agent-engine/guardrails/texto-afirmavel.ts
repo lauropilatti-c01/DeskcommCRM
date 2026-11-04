@@ -180,8 +180,11 @@ export function valoresNaFormaUnica(t: string): string {
  */
 const FORMATACAO_E_EMOJI = /[*_~`\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0e\ufe0f\u20e3]/gu;
 
-/** O texto sem links, sem acento, sem formatação e emoji, minúsculo e com espaço simples. */
-export function textoSemAcento(texto: string): string {
+/**
+ * O texto sem links, sem acento, sem formatação e emoji, minúsculo e com espaço simples.
+ * `quebraDeParagrafo`: o que fica no lugar de um espaço com linha em branco (padrão: espaço).
+ */
+export function textoSemAcento(texto: string, quebraDeParagrafo = ' '): string {
   let t = texto;
   for (const link of linksNoTexto(texto)) t = t.split(link).join(' ');
   return t
@@ -189,7 +192,7 @@ export function textoSemAcento(texto: string): string {
     .replace(/[̀-ͯ]/g, '')
     .replace(FORMATACAO_E_EMOJI, '')
     .toLowerCase()
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, (s) => (/\n[^\S\n]*\n/.test(s) ? quebraDeParagrafo : ' '));
 }
 
 /** O texto como as travas de valor o leem: `textoSemAcento`, com os valores na forma única. */
@@ -197,15 +200,27 @@ export function textoParaConferir(texto: string): string {
   return valoresNaFormaUnica(textoSemAcento(texto));
 }
 
+/**
+ * (C01, mapa de casos de 03/11) `textoParaConferir` com a linha em branco como "\n", que
+ * fecha frase em `frasesDoTexto`: "lá 😅" no fim do parágrafo deixa de colar na frase do
+ * parágrafo seguinte. Só para `trechosAprovados`; as travas continuam lendo o outro.
+ */
+export function paragrafosParaConferir(texto: string): string {
+  return valoresNaFormaUnica(textoSemAcento(texto, '\n'));
+}
+
 /** A frase para comparar: sem os espaços das pontas e sem a pontuação do fim. */
 export function fraseParaComparar(frase: string): string {
   return frase.trim().replace(/[\s.!?;:,]+$/, '');
 }
 
-/** As frases de `t` (já em `textoParaConferir`), em posições: o fim é `.`, `!` ou `?` antes de espaço ou do fim. */
+/**
+ * As frases de `t` (já em `textoParaConferir`), em posições: o fim é `.`, `!` ou `?` antes de
+ * espaço, quebra ou do fim, ou a linha em branco (C01: "lá 😅" no fim do parágrafo fecha a frase).
+ */
 export function frasesDoTexto(t: string): Array<[number, number]> {
   const frases: Array<[number, number]> = [];
-  const fim = /[.!?]+(?= |$)/g;
+  const fim = /[.!?]*\n|[.!?]+(?= |$)/g;
   let ini = 0;
   let f: RegExpExecArray | null;
   while ((f = fim.exec(t)) !== null) {
@@ -244,12 +259,36 @@ function limiteDepois(t: string, fim: number): boolean {
  * Devolve as posições em `t`; quem chama ignora o valor que cai inteiro dentro de um
  * deles e confere todo o resto do texto original, com o contexto inteiro.
  */
-export function trechosAprovados(t: string, afirmaveis: Iterable<string>): Array<[number, number]> {
+export function trechosAprovados(
+  t: string,
+  afirmaveis: Iterable<string>,
+  paragrafos?: string,
+): Array<[number, number]> {
+  const lista = [...afirmaveis];
+  const aprovados = trechosIguais(t, lista.map(textoParaConferir));
+  // (C01) `paragrafos` = `paragrafosParaConferir` do mesmo texto: a leitura em que a linha
+  // em branco fecha frase SOMA à de antes, nas mesmas posições (só vale se for `t` com "\n"
+  // no lugar de alguns espaços). O que já passava continua passando.
+  if (paragrafos !== undefined && paragrafos !== t && paragrafos.replace(/\n/g, ' ') === t) {
+    aprovados.push(...trechosIguais(paragrafos, lista.map(paragrafosParaConferir)));
+  }
+  // A frase igual e o texto inteiro podem ser o mesmo pedaço: um só, sem sobreposição.
+  aprovados.sort((x, y) => x[0] - y[0]);
+  const juntos: Array<[number, number]> = [];
+  for (const [ini, fim] of aprovados) {
+    const ultimo = juntos[juntos.length - 1];
+    if (ultimo !== undefined && ini <= ultimo[1]) ultimo[1] = Math.max(ultimo[1], fim);
+    else juntos.push([ini, fim]);
+  }
+  return juntos;
+}
+
+/** Os pedaços de `t` iguais a uma frase de uma base, ou a uma base inteira (bases já em `textoParaConferir`). */
+function trechosIguais(t: string, bases: readonly string[]): Array<[number, number]> {
   const aprovados: Array<[number, number]> = [];
   const frasesDaBase = new Set<string>();
   const inteiros: string[] = [];
-  for (const afirmavel of afirmaveis) {
-    const a = textoParaConferir(afirmavel);
+  for (const a of bases) {
     for (const [ini, fim] of frasesDoTexto(a)) {
       const frase = fraseParaComparar(a.slice(ini, fim));
       if (frase.length > 0) frasesDaBase.add(frase);
@@ -268,13 +307,5 @@ export function trechosAprovados(t: string, afirmaveis: Iterable<string>): Array
       aprovados.push([i, fim]);
     }
   }
-  // A frase igual e o texto inteiro podem ser o mesmo pedaço: um só, sem sobreposição.
-  aprovados.sort((x, y) => x[0] - y[0]);
-  const juntos: Array<[number, number]> = [];
-  for (const [ini, fim] of aprovados) {
-    const ultimo = juntos[juntos.length - 1];
-    if (ultimo !== undefined && ini <= ultimo[1]) ultimo[1] = Math.max(ultimo[1], fim);
-    else juntos.push([ini, fim]);
-  }
-  return juntos;
+  return aprovados;
 }
