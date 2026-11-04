@@ -34,7 +34,23 @@ describe("(C01) frase da base terminada em emoji, seguida de outro parágrafo", 
   });
 
   it("uma quebra simples de linha não fecha frase (só a linha em branco)", () => {
-    expect(trechosDeDinheiro(`${DIA("466")}\n${SEGUINTE}`, [BASE])).not.toEqual([]);
+    // Frase sem pontuação e sem emoji no fim: só a linha em branco a fecha.
+    const semEmoji = `${PRECO}\n\nA estimativa equivale a cerca de R$ 466 por dia`;
+    expect(trechosDeDinheiro(`A estimativa equivale a cerca de R$ 466 por dia\n${SEGUINTE}`, [semEmoji])).not.toEqual([]);
+    expect(trechosDeDinheiro(`A estimativa equivale a cerca de R$ 466 por dia\n\n${SEGUINTE}`, [semEmoji])).toEqual([]);
+  });
+
+  it("(32b) emoji seguido de nova frase no mesmo parágrafo também fecha a frase da base", () => {
+    expect(trechosDeDinheiro(`${DIA("466")} ${SEGUINTE}`, [BASE])).toEqual([]);
+    expect(trechosDeDinheiro(`${PRECO}\n\n${DIA("466")} ${SEGUINTE}\n\nhttps://exemplo.com/pagina`, [BASE])).toEqual([]);
+  });
+
+  it("(32b) negativos: outro R$, sem base no turno, valor inventado logo depois do emoji", () => {
+    expect(trechosDeDinheiro(`${DIA("476")} ${SEGUINTE}`, [BASE])).not.toEqual([]);
+    expect(trechosDeDinheiro(`${DIA("466")} ${SEGUINTE}`, ["Outro texto qualquer da base."])).not.toEqual([]);
+    expect(trechosDeDinheiro(`${DIA("466")} Hoje sai por R$ 50 à vista.`, [BASE])).not.toEqual([]);
+    // Emoji colado na palavra seguinte, sem espaço, não fecha frase.
+    expect(trechosDeDinheiro(`${DIA("466")}O acesso vale até você passar.`, [BASE])).not.toEqual([]);
   });
 
   it("o que já passava continua passando: a mensagem num parágrafo só, igual à base", () => {

@@ -43,7 +43,7 @@
 import type { Gate } from './before-send';
 import { linksNoTexto } from './link-permitido';
 import { extractPromises } from './promise/engine';
-import { SINAL, paragrafosParaConferir, textoParaConferir, trechosAprovados } from './texto-afirmavel';
+import { SINAL, textoParaConferir, trechosAprovados } from './texto-afirmavel';
 
 /** As formas da M1 que `extractPromises` não lê, sobre o texto em minúsculas e sem acento. */
 const FORMAS_DA_M1: readonly RegExp[] = [
@@ -189,7 +189,7 @@ export function trechosDeDinheiro(body: string, afirmaveis: readonly string[] = 
   // forma única ("R$5,00" e "5 reais" = "r$ 5,00"; "R$ 5 e 50 centavos" = "r$ 5,50").
   // Sem ele, nada muda.
   const t = afirmaveis.length > 0 ? textoParaConferir(body) : semAcento(original);
-  const aprovados = afirmaveis.length > 0 ? trechosAprovados(t, afirmaveis, paragrafosParaConferir(body)) : [];
+  const aprovados = afirmaveis.length > 0 ? trechosAprovados(t, afirmaveis, body) : [];
   // (2ª revisão) O VALOR INTEIRO tem de caber no trecho aprovado: "r$ 5" aprovado não cobre
   // o "r$ 5" de "r$ 5,50" nem o de "r$ 5.999" (a forma da M1 lê só o primeiro dígito).
   const daBase = (ini: number, fim: number): boolean => {

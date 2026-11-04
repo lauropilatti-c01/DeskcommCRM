@@ -180,13 +180,18 @@ export function valoresNaFormaUnica(t: string): string {
  */
 const FORMATACAO_E_EMOJI = /[*_~`\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0e\ufe0f\u20e3]/gu;
 
+/** (C01, item 32b) Emoji seguido de espaço: na leitura `emojisParaConferir`, fecha a frase. */
+const EMOJI_E_ESPACO = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}‍︎️⃣]+\s+/gu;
+
 /**
  * O texto sem links, sem acento, sem formatação e emoji, minúsculo e com espaço simples.
  * `quebraDeParagrafo`: o que fica no lugar de um espaço com linha em branco (padrão: espaço).
+ * `emojiFechaFrase`: o emoji seguido de espaço conta como linha em branco.
  */
-export function textoSemAcento(texto: string, quebraDeParagrafo = ' '): string {
+export function textoSemAcento(texto: string, quebraDeParagrafo = ' ', emojiFechaFrase = false): string {
   let t = texto;
   for (const link of linksNoTexto(texto)) t = t.split(link).join(' ');
+  if (emojiFechaFrase) t = t.replace(EMOJI_E_ESPACO, '\n\n');
   return t
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
@@ -207,6 +212,14 @@ export function textoParaConferir(texto: string): string {
  */
 export function paragrafosParaConferir(texto: string): string {
   return valoresNaFormaUnica(textoSemAcento(texto, '\n'));
+}
+
+/**
+ * (C01, item 32b) `paragrafosParaConferir` em que o emoji seguido de espaço também fecha a
+ * frase: "lá 😅 O acesso…" no mesmo parágrafo. Mais uma leitura de `trechosAprovados`.
+ */
+export function emojisParaConferir(texto: string): string {
+  return valoresNaFormaUnica(textoSemAcento(texto, '\n', true));
 }
 
 /** A frase para comparar: sem os espaços das pontas e sem a pontuação do fim. */
@@ -262,15 +275,17 @@ function limiteDepois(t: string, fim: number): boolean {
 export function trechosAprovados(
   t: string,
   afirmaveis: Iterable<string>,
-  paragrafos?: string,
+  body?: string,
 ): Array<[number, number]> {
   const lista = [...afirmaveis];
   const aprovados = trechosIguais(t, lista.map(textoParaConferir));
-  // (C01) `paragrafos` = `paragrafosParaConferir` do mesmo texto: a leitura em que a linha
-  // em branco fecha frase SOMA à de antes, nas mesmas posições (só vale se for `t` com "\n"
-  // no lugar de alguns espaços). O que já passava continua passando.
-  if (paragrafos !== undefined && paragrafos !== t && paragrafos.replace(/\n/g, ' ') === t) {
-    aprovados.push(...trechosIguais(paragrafos, lista.map(paragrafosParaConferir)));
+  // (C01, itens 32 e 32b) Com o `body` de que `t` saiu, as leituras em que a linha em branco
+  // (e, na segunda, também o emoji seguido de espaço) fecha frase SOMAM à de antes, nas
+  // mesmas posições: só valem se forem `t` com "\n" no lugar de alguns espaços. O que já
+  // passava continua passando.
+  for (const ler of body === undefined ? [] : [paragrafosParaConferir, emojisParaConferir]) {
+    const outra = ler(body!);
+    if (outra !== t && outra.replace(/\n/g, ' ') === t) aprovados.push(...trechosIguais(outra, lista.map(ler)));
   }
   // A frase igual e o texto inteiro podem ser o mesmo pedaço: um só, sem sobreposição.
   aprovados.sort((x, y) => x[0] - y[0]);
