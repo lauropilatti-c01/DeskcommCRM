@@ -555,10 +555,20 @@ export const crmQueryExternalData: McpToolDefinition<typeof consultarInputShape>
     );
     if (!valores.ok) return { erro: "valor_invalido", mensagem: valores.mensagem };
 
+    // C01 (diagnóstico do 295): a projeção explícita do texto para o cliente da c01.agente_pagina
+    // traz também assunto e pode_afirmar, lidos da base (só os que a view tem): sem eles a trava
+    // valor_em_dinheiro não reconhece o texto afirmável. Projeção ausente ou [] continua sendo todas.
+    const colunasPedidas = input.colunas ?? [];
+    const daView = permitidas;
+    const colunas =
+      schema === "c01" && tabela === "agente_pagina" && colunasPedidas.includes("texto_para_o_lead")
+        ? [...new Set([...colunasPedidas, ...["assunto", "pode_afirmar"].filter((c) => daView.has(c))])]
+        : colunasPedidas;
+
     const pedido: PedidoDeLeitura = {
       schema: schema!,
       tabela,
-      colunas: input.colunas ?? [],
+      colunas,
       filtros: [...valores.filtros, ...(filtroDoCliente ? [filtroDoCliente] : [])],
       ...(input.ordem ? { ordem: { coluna: input.ordem.coluna, desc: input.ordem.desc ?? false } } : {}),
       // O teto é o da conexão, não o que o modelo pediu.

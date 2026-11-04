@@ -72,24 +72,6 @@ export const COLUNAS_PADRAO_DO_TEXTO_AFIRMAVEL: Readonly<ColunasDoTextoAfirmavel
 };
 
 /**
- * (C01, diagnóstico do 295) A consulta à `agente_pagina` que pede o texto para o cliente traz
- * também a marca de afirmar e o assunto, mesmo se o modelo pediu menos colunas: sem eles a
- * linha não libera nada, e até o preço literal da base saía vetado. Só acrescenta colunas
- * (as da configuração); tabela, filtros, ordem, limite e conexão ficam como vieram. A trava
- * continua decidindo pelo que a base devolveu.
- */
-export function completarConsultaDoTextoAfirmavel(
-  input: unknown,
-  colunas: ColunasDoTextoAfirmavel = COLUNAS_PADRAO_DO_TEXTO_AFIRMAVEL,
-): unknown {
-  if (!input || typeof input !== 'object') return input;
-  const a = input as Record<string, unknown>;
-  if (a.tabela !== 'agente_pagina' || (a.schema !== undefined && a.schema !== 'c01')) return input;
-  if (!Array.isArray(a.colunas) || !a.colunas.includes(colunas.texto)) return input;
-  return { ...a, colunas: [...new Set([...a.colunas, colunas.podeAfirmar, colunas.assunto])] };
-}
-
-/**
  * Os textos afirmáveis de um resultado de consulta, em profundidade: a linha é um
  * objeto com a coluna do texto (string), a de afirmar estritamente `true` e o assunto
  * (string) na lista de permitidos. String com JSON dentro (o resultado do MCP chega
