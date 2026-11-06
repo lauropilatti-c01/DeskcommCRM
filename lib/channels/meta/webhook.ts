@@ -149,6 +149,11 @@ export interface InboundMessageEvent {
   rawType?: string | null;
   /** `context.id`: o `wamid` da nossa mensagem que o contato respondeu. */
   contextId?: string | null;
+  /**
+   * Tipo fora do vocabulário do CRM (ou ausente, `tipo: null`): a mensagem entra
+   * como `text` sem corpo e sem mídia; o original fica só para diagnóstico.
+   */
+  desconhecido?: { tipo: string | null; corpo: unknown } | null;
 }
 
 /**
@@ -306,6 +311,11 @@ export function normalizeRejectedReason(v: unknown): string | null {
   return s === null || s.toUpperCase() === "NONE" ? null : s;
 }
 
+/** Tipos recebidos com caminho próprio (cabem no CHECK `messages_type_check` após `contacts`→`contact`). */
+const TIPOS_DE_ENTRADA = new Set([
+  "text", "image", "video", "audio", "document", "sticker", "location", "contacts", "system",
+]);
+
 function str(v: unknown): string | null {
   return typeof v === "string" && v.length > 0 ? v : null;
 }
@@ -431,7 +441,8 @@ export function parseMetaWebhook(envelope: MetaWebhookEnvelope): MetaWebhookEven
           if (!id || !from) continue; // payload capenga não vira linha meia-boca
 
           const perfil = contatos.find((c) => str(c.wa_id) === from);
-          const tipo = str(raw.type) ?? "unknown";
+          const tipoBruto = str(raw.type);
+          const tipo = tipoBruto ?? "unknown";
 
           // ── REAÇÃO (#2797): não é mensagem, e não pode virar linha cega ──
           //
@@ -464,10 +475,14 @@ export function parseMetaWebhook(envelope: MetaWebhookEnvelope): MetaWebhookEven
           }
 
           const interativa = lerRespostaInterativa(raw);
+          // Tipo desconhecido/ausente: entra como `text` sem fala e sem mídia (o CHECK recusaria o tipo cru).
+          const desconhecido = !interativa && !TIPOS_DE_ENTRADA.has(tipo);
           const corpoMidia =
-            tipo !== "contacts" && !interativa ? (raw[tipo] as Record<string, unknown> | undefined) : undefined;
+            tipo !== "contacts" && !interativa && !desconhecido
+              ? (raw[tipo] as Record<string, unknown> | undefined)
+              : undefined;
           const sharedContact = tipo === "contacts" ? parseMetaInboundContact(raw) : null;
-          const tipoCrm = interativa ? "text" : tipo === "contacts" ? "contact" : tipo;
+          const tipoCrm = interativa || desconhecido ? "text" : tipo === "contacts" ? "contact" : tipo;
           const contextId = str(objeto(raw.context)?.id);
 
           out.push({
@@ -482,7 +497,9 @@ export function parseMetaWebhook(envelope: MetaWebhookEnvelope): MetaWebhookEven
             type: tipoCrm,
             text: interativa
               ? interativa.texto
-              : tipoCrm === "text"
+              : desconhecido
+                ? null
+                : tipoCrm === "text"
                 ? str((raw.text as Record<string, unknown>)?.body)
                 : sharedContact?.name ?? null,
             ...(sharedContact ? { sharedContact } : {}),
@@ -500,6 +517,18 @@ export function parseMetaWebhook(envelope: MetaWebhookEnvelope): MetaWebhookEven
                 : null,
             referral: raw.referral ?? null,
             ...(interativa ? { interactive: interativa.interactive, rawType: tipo } : {}),
+            ...(desconhecido
+              ? {
+                  desconhecido: {
+                    tipo: tipoBruto,
+                    // Só propriedade própria: `__proto__`/`constructor` não viram corpo.
+                    corpo:
+                      tipoBruto && Object.prototype.hasOwnProperty.call(raw, tipoBruto)
+                        ? (raw[tipoBruto] ?? null)
+                        : null,
+                  },
+                }
+              : {}),
             ...(contextId ? { contextId } : {}),
           });
         }

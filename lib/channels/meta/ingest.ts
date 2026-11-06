@@ -201,6 +201,16 @@ async function confirmarMensagemDuplicada(
   }
 }
 
+/** Tipo original para o motivo de falha: curto, sem conteúdo, sem controle/quebra de linha. */
+function tipoOriginalSeguro(e: InboundMessageEvent): string {
+  const t = e.desconhecido ? e.desconhecido.tipo : (e.rawType ?? e.type);
+  if (t === null) return "ausente";
+  const curto = t
+    .slice(0, 32)
+    .replace(/[^\x21-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return t.length > 32 ? `${curto}+` : curto;
+}
+
 export async function ingestMetaInbound(
   admin: Admin,
   e: InboundMessageEvent,
@@ -325,6 +335,14 @@ export async function ingestMetaInbound(
         // aqui. O gancho antes do turno lê `interactive` (ver `lerRespostaInterativa`).
         ...(e.interactive ? { interactive: e.interactive, raw_type: e.rawType ?? "interactive" } : {}),
         ...(e.contextId ? { context_id: e.contextId } : {}),
+        // Tipo que o CRM não conhece (ou ausente): só diagnóstico, nada vira fala nem mídia.
+        ...(e.desconhecido
+          ? {
+              raw_type: e.desconhecido.tipo,
+              raw_body: e.desconhecido.corpo ?? null,
+              unsupported_type: e.desconhecido.tipo === null ? "ausente" : "desconhecido",
+            }
+          : {}),
         // O anúncio DESTA mensagem, não só o primeiro do contato: é o que mostra
         // na conversa que a pessoa voltou por outro anúncio. Ver `metadataDoAnuncio`.
         ...metadataDoAnuncio(atribuicao),
@@ -337,7 +355,13 @@ export async function ingestMetaInbound(
   if (erroInsert) {
     if (erroInsert.code === "23505")
       return confirmarMensagemDuplicada(admin, orgId, e.externalId, sessao.id, "inbound");
-    return { status: "failed", reason: `mensagem: ${erroInsert.message}` };
+    // O texto do erro pode conter dados da linha recusada; registrar só SQLSTATE.
+    const codigo = typeof erroInsert.code === "string" && /^[A-Z0-9]{5}$/.test(erroInsert.code)
+      ? erroInsert.code : "indisponivel";
+    return {
+      status: "failed",
+      reason: `mensagem: falha de persistência (${codigo}) tipo_original=${tipoOriginalSeguro(e)}`,
+    };
   }
 
   // Carimba a conversa — é ISTO que move `last_message_at`, `last_inbound_at` e
