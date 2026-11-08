@@ -1,0 +1,127 @@
+{
+  "versao": "2026-11-09.1",
+  "nota": "Fonte única do catálogo das atendentes. A ferramenta crm_comercial_consultar (operação catalogo) devolve uma cópia idêntica, em lib/comercial-operacoes/catalogo.json do fork; conferir com docs/comercial/operacoes/conferir_catalogo.py antes de publicar.",
+  "operacoes": [
+    {
+      "id": "OP01",
+      "grupo": "Meu dia",
+      "titulo": "Organize meu dia",
+      "pergunta": "Usando o deskcomm-marina, organize a minha fila de hoje: quem está esperando resposta, casos com a equipe e retornos marcados.",
+      "para_que": "Saber por onde começar: quem espera há mais tempo, quem tem a janela de 24 h fechando e quem tem retorno marcado para hoje.",
+      "dados": "Conversas atribuídas, casos com a equipe e retornos agendados ou combinados.",
+      "estado": "disponivel",
+      "operacao": "fila",
+      "limite": "A chave não identifica quem pergunta: sem vínculo, a lista vem de todos os responsáveis; peça com o seu nome para filtrar."
+    },
+    {
+      "id": "OP02",
+      "grupo": "Meu dia",
+      "titulo": "Resuma esta conversa",
+      "pergunta": "Usando o deskcomm-marina, resuma a conversa <cole o link da conversa>: necessidade, oferta, objeção, promessa e próximo passo, citando as mensagens.",
+      "para_que": "Entender um caso em segundos antes de responder ou assumir.",
+      "dados": "As 30 mensagens mais recentes, a ficha do negócio, acompanhamento, caso e retorno marcado.",
+      "estado": "disponivel",
+      "operacao": "conversa",
+      "limite": "Mensagens mais antigas que as 30 últimas ficam de fora (o resumo avisa). Compra não é conferida."
+    },
+    {
+      "id": "OP03",
+      "grupo": "Entender a base",
+      "titulo": "Quem posso retomar?",
+      "pergunta": "Usando o deskcomm-marina, quem posso retomar agora? Mostre só quem está para avaliar e por quê.",
+      "para_que": "Ver quem parou de responder com a janela aberta e não está coberto pela retomada automática nem por acompanhamento.",
+      "dados": "Conversas com a janela de 24 h aberta e as mesmas regras da retomada automática das 10h e 16h.",
+      "estado": "disponivel",
+      "operacao": "retomada",
+      "limite": "Lista para avaliar, não autorização de envio. Compra não conferida: confira na Guru antes de mandar."
+    },
+    {
+      "id": "OP10",
+      "grupo": "Preparar uma ação",
+      "titulo": "Prepare uma resposta",
+      "pergunta": "Usando o deskcomm-marina, leia a conversa <cole o link> e sugira uma resposta curta para eu revisar, sem preço, desconto ou promessa nova.",
+      "para_que": "Ganhar tempo no texto; quem decide e manda é você, pela tela do CRM.",
+      "dados": "O mesmo pacote do resumo da conversa.",
+      "estado": "pelo_claude",
+      "operacao": "conversa",
+      "limite": "É rascunho: nada é gravado nem enviado. Preço e link só os que já estão na conversa ou na base oficial."
+    },
+    {
+      "id": "OP04",
+      "grupo": "Entender a base",
+      "titulo": "Engenheiros que receberam preço e pararam",
+      "pergunta": "(em preparação)",
+      "para_que": "Retomar quem viu a oferta e sumiu.",
+      "dados": "Formação atual e mensagem de oferta identificada.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "Ainda não existe consulta validada: não peça como operação oficial."
+    },
+    {
+      "id": "OP05",
+      "grupo": "Meu dia",
+      "titulo": "Quem respondeu e está sem atendente?",
+      "pergunta": "(em preparação; a fila já mostra as 5 sem dono que esperam há mais tempo)",
+      "para_que": "Não deixar ninguém esperando sem dono.",
+      "dados": "Entrada recente e responsável atual.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "Ainda não existe consulta validada."
+    },
+    {
+      "id": "OP06",
+      "grupo": "Entender a base",
+      "titulo": "Quem está há mais de três dias em negociação?",
+      "pergunta": "(em preparação)",
+      "para_que": "Achar negócio parado na etapa.",
+      "dados": "Data de entrada na etapa.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "O CRM ainda não guarda o histórico de etapa de forma aferível."
+    },
+    {
+      "id": "OP07",
+      "grupo": "Entender a base",
+      "titulo": "Quem pediu boleto ou parcelamento e não fechou?",
+      "pergunta": "(em preparação)",
+      "para_que": "Recuperar pagamento travado.",
+      "dados": "Pedido identificado e compra conciliada.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "Depende das compras, que o CRM ainda não tem."
+    },
+    {
+      "id": "OP08",
+      "grupo": "Entender a base",
+      "titulo": "Quais objeções apareceram?",
+      "pergunta": "(em preparação)",
+      "para_que": "Ver o que mais trava a venda no período.",
+      "dados": "Categorias com exemplos, período e cobertura.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "Ainda não existe consulta validada."
+    },
+    {
+      "id": "OP09",
+      "grupo": "Entender a base",
+      "titulo": "Quem está fora da janela?",
+      "pergunta": "(em preparação; a retomada já mostra quantas conversas estão fora da janela)",
+      "para_que": "Planejar contato com modelo aprovado.",
+      "dados": "Último evento e caminho possível.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "Mensagem fora da janela é modelo pago: decisão do Lauro."
+    },
+    {
+      "id": "OP11",
+      "grupo": "Preparar uma ação",
+      "titulo": "O que melhorar na Marina?",
+      "pergunta": "(em preparação)",
+      "para_que": "Juntar casos com a mesma causa para a equipe que cuida da Marina.",
+      "dados": "Casos agrupados com evidência.",
+      "estado": "em_preparacao",
+      "operacao": null,
+      "limite": "Não muda o atendimento nem fecha caso."
+    }
+  ]
+}

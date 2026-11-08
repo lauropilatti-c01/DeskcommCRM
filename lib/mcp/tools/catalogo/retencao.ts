@@ -77,6 +77,20 @@ export const TOOLS_RETENCAO = declararTools([
     pacotes: ["reter"],
   },
   {
+    // (C01) Catálogo de operações das atendentes: só leitura, para o Claude da atendente pelo
+    // conector. `apenasHumano`: o agente publicado não recebe esta ferramenta.
+    name: "crm_comercial_consultar",
+    category: "read",
+    rotulo: "Organizar o dia e ver quem retomar",
+    explicacao:
+      "Responde de uma vez às perguntas do dia a dia da atendente: a fila de hoje, o resumo de uma " +
+      "conversa e quem dá para retomar sem atropelar o acompanhamento. Só lê; não manda nada.",
+    oQueToca: "Fila, conversas e retomada",
+    risco: "seguro",
+    pacotes: ["reter"],
+    apenasHumano: true,
+  },
+  {
     name: "crm_list_at_risk_leads",
     category: "read",
     rotulo: "Ver quem esfriou e quem ficou sem próximo passo",
