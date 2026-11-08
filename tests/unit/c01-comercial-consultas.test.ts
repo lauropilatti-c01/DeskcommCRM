@@ -61,8 +61,11 @@ function bancoFalso(tabelas: Record<string, Linha[]>, falhas: Set<string> = new 
     let contar = false;
     let cabeca = false;
     let cols = "*";
+    let enderecoLongo = false;
     const exec = () => {
       if (falhas.has(tabela)) return { data: null, error: { message: "falha simulada" }, count: null };
+      // Como o servidor de verdade: centenas de ids no filtro estouram o tamanho do endereço.
+      if (enderecoLongo) return { data: null, error: { message: "URI too long" }, count: null };
       let rows = (tabelas[tabela] ?? []).filter((l) => filtros.every((f) => f(l)));
       for (const [c, asc] of [...ordem].reverse()) {
         rows = [...rows].sort((a, b) => {
@@ -83,7 +86,7 @@ function bancoFalso(tabelas: Record<string, Linha[]>, falhas: Set<string> = new 
       select(c: string, o?: { count?: string; head?: boolean }) { cols = c; contar = !!o?.count; cabeca = !!o?.head; return q; },
       eq(c: string, v: unknown) { filtros.push((l) => valor(l, c) === v); return q; },
       neq(c: string, v: unknown) { filtros.push((l) => valor(l, c) !== v); return q; },
-      in(c: string, vs: unknown[]) { filtros.push((l) => vs.includes(valor(l, c))); return q; },
+      in(c: string, vs: unknown[]) { if (vs.length > 100) enderecoLongo = true; filtros.push((l) => vs.includes(valor(l, c))); return q; },
       gt(c: string, v: string) { filtros.push((l) => valor(l, c) !== null && String(valor(l, c)) > v); return q; },
       gte(c: string, v: string) { filtros.push((l) => valor(l, c) !== null && String(valor(l, c)) >= v); return q; },
       lte(c: string, v: string) { filtros.push((l) => valor(l, c) !== null && String(valor(l, c)) <= v); return q; },
@@ -286,6 +289,15 @@ describe("fila", () => {
     expect(await pessoaDaChave(sb, A, "tok-pessoa-de-fora")).toBeNull();
     expect(await pessoaDaChave(sb, A, "tok-dois-vinculos")).toBeNull();
     expect(await pessoaDaChave(sb, B, "tok-vinculada")).toBeNull(); // chave da A lida como se fosse da B
+  });
+
+  it("150 casos abertos não estouram o endereço da consulta", async () => {
+    const c = cenario();
+    for (let i = 0; i < 150; i++) c.t.agent_cases!.push({ organization_id: A, conversation_id: id(5000 + i), status: "awaiting_human", title: "caso", opened_at: "2026-11-08T10:00:00Z" });
+    const { sb } = bancoFalso(c.t);
+    const r = await consultarFila({ sb, org: A, agora: AGORA, base: BASE, responsavel: null, limite: 10 });
+    expect(r.fontes.every((f) => f.estado === "ok")).toBe(true);
+    expect(r.itens).toHaveLength(2);
   });
 
   it("fonte que falha não vira fila vazia", async () => {

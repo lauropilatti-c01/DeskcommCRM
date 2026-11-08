@@ -103,14 +103,24 @@ async function ler(fonte: string, q: PromiseLike<{ data: unknown; error: { messa
 type Paginavel = { order(col: string): { range(a: number, b: number): PromiseLike<{ data: unknown; error: { message: string } | null }> } };
 
 /** Lê em páginas de 1000 até `teto`, porque o servidor nunca devolve mais que isso numa resposta. */
-async function lerPaginas(fonte: string, montar: () => Paginavel, teto: number): Promise<Linha[]> {
+async function lerPaginas(fonte: string, montar: () => Paginavel, teto: number, cortes: Set<string>): Promise<Linha[]> {
   const linhas: Linha[] = [];
   for (let a = 0; a < teto; a += POR_PAGINA) {
     const lote = await ler(fonte, montar().order("id").range(a, a + POR_PAGINA - 1));
     linhas.push(...lote);
-    if (lote.length < POR_PAGINA) break;
+    if (lote.length < POR_PAGINA) return linhas;
   }
+  cortes.add(fonte);
   return linhas;
+}
+
+/** Ids por consulta: centenas de ids no filtro passam do tamanho de endereço que o servidor aceita (visto no laboratório). */
+const IDS_POR_CONSULTA = 100;
+
+async function porLotes(lista: string[], ler1: (lote: string[]) => Promise<Linha[]>): Promise<Linha[]> {
+  const partes: Promise<Linha[]>[] = [];
+  for (let i = 0; i < lista.length; i += IDS_POR_CONSULTA) partes.push(ler1(lista.slice(i, i + IDS_POR_CONSULTA)));
+  return (await Promise.all(partes)).flat();
 }
 
 const s = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -128,14 +138,11 @@ function ehCelularDeTeste(contato: Linha | undefined, metadataDoCanal: unknown):
 }
 
 async function canaisDeTeste(sb: SupabaseClient, org: string, sessoes: string[]): Promise<Map<string, unknown>> {
-  if (sessoes.length === 0) return new Map();
-  const linhas = await ler(
-    "canais",
-    sb
-      .from("channel_sessions")
-      .select("id, ai_test_phone_numbers:metadata->ai_test_phone_numbers")
-      .eq("organization_id", org)
-      .in("id", sessoes),
+  const linhas = await porLotes(sessoes, (lote) =>
+    ler(
+      "canais",
+      sb.from("channel_sessions").select("id, ai_test_phone_numbers:metadata->ai_test_phone_numbers").eq("organization_id", org).in("id", lote),
+    ),
   );
   return new Map(linhas.map((l) => [String(l.id), { ai_test_phone_numbers: l.ai_test_phone_numbers }]));
 }
@@ -273,47 +280,34 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
   const conversas = ids(convs, "id");
   const demandas = ids(convs, "current_demanda_id");
   let det: Record<string, Linha[]>;
+  const cortes = new Set<string>();
   let canais: Map<string, unknown>;
   try {
-    const vazio = Promise.resolve([] as Linha[]);
     const [ct, dm, msg, acomp, casos, fila, negocios, retornos, cn] = await Promise.all([
-      contatos.length
-        ? ler("contatos", sb.from("contacts").select("id, name, display_name, phone_number, tags, force_human, ai_opt_out, is_blocked").eq("organization_id", org).in("id", contatos))
-        : vazio,
-      demandas.length
-        ? ler("demandas", sb.from("demandas").select("id, fechada_em").eq("organization_id", org).in("id", demandas))
-        : vazio,
-      contatos.length
-        ? lerPaginas(
-            "mensagens",
-            () =>
-              sb
-                .from("messages")
-                .select(
-                  "id, conversation_id, contact_id, direction, sent_via, sent_at, created_at, body, delivered_at, read_at, " +
-                    "template_name, interativo:metadata->interactive->>type, retomada:metadata->>c01_retomada",
-                )
-                .eq("organization_id", org)
-                .in("contact_id", contatos)
-                .gte("created_at", desde7d),
-            TETO_MENSAGENS,
-          )
-        : vazio,
-      contatos.length
-        ? ler("acompanhamentos", sb.from("followup_enrollments").select("contact_id, status, steps_taken, updated_at").eq("organization_id", org).in("contact_id", contatos))
-        : vazio,
-      conversas.length
-        ? ler("casos", sb.from("agent_cases").select("conversation_id").eq("organization_id", org).in("conversation_id", conversas).in("status", ["awaiting_human", "escalated"]))
-        : vazio,
-      contatos.length
-        ? ler("fila_de_turnos", sb.from("job_queue").select("contact_id").eq("organization_id", org).in("contact_id", contatos).not("status", "in", "(done,failed,dead)"))
-        : vazio,
-      contatos.length
-        ? ler("negocios", sb.from("crm_leads").select("contact_id, retorno:custom_fields->>retorno_combinado, proxima:custom_fields->>next_action").eq("organization_id", org).in("contact_id", contatos))
-        : vazio,
-      contatos.length
-        ? ler("retornos_agendados", sb.from("cron_jobs").select("contact_id, next_run_at").eq("organization_id", org).in("contact_id", contatos).eq("kind", "at").eq("job_kind", "followup_turn").eq("enabled", true).is("cancelled_at", null))
-        : vazio,
+      porLotes(contatos, (l) => ler("contatos", sb.from("contacts").select("id, name, display_name, phone_number, tags, force_human, ai_opt_out, is_blocked").eq("organization_id", org).in("id", l))),
+      porLotes(demandas, (l) => ler("demandas", sb.from("demandas").select("id, fechada_em").eq("organization_id", org).in("id", l))),
+      porLotes(contatos, (l) =>
+        lerPaginas(
+          "mensagens",
+          () =>
+            sb
+              .from("messages")
+              .select(
+                "id, conversation_id, contact_id, direction, sent_via, sent_at, created_at, body, delivered_at, read_at, " +
+                  "template_name, interativo:metadata->interactive->>type, retomada:metadata->>c01_retomada",
+              )
+              .eq("organization_id", org)
+              .in("contact_id", l)
+              .gte("created_at", desde7d),
+          TETO_MENSAGENS,
+          cortes,
+        ),
+      ),
+      porLotes(contatos, (l) => ler("acompanhamentos", sb.from("followup_enrollments").select("contact_id, status, steps_taken, updated_at").eq("organization_id", org).in("contact_id", l))),
+      porLotes(conversas, (l) => ler("casos", sb.from("agent_cases").select("conversation_id").eq("organization_id", org).in("conversation_id", l).in("status", ["awaiting_human", "escalated"]))),
+      porLotes(contatos, (l) => ler("fila_de_turnos", sb.from("job_queue").select("contact_id").eq("organization_id", org).in("contact_id", l).not("status", "in", "(done,failed,dead)"))),
+      porLotes(contatos, (l) => ler("negocios", sb.from("crm_leads").select("contact_id, retorno:custom_fields->>retorno_combinado, proxima:custom_fields->>next_action").eq("organization_id", org).in("contact_id", l))),
+      porLotes(contatos, (l) => ler("retornos_agendados", sb.from("cron_jobs").select("contact_id, next_run_at").eq("organization_id", org).in("contact_id", l).eq("kind", "at").eq("job_kind", "followup_turn").eq("enabled", true).is("cancelled_at", null))),
       canaisDeTeste(sb, org, ids(convs, "channel_session_id")),
     ]);
     det = { ct, dm, msg, acomp, casos, fila, negocios, retornos };
@@ -336,7 +330,7 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
   if (convs.length >= POR_PAGINA) {
     limitacoes.push(`Mais de ${POR_PAGINA} conversas com a janela aberta: a leitura parou nas ${POR_PAGINA} mais antigas.`);
   }
-  if (det.msg!.length >= TETO_MENSAGENS) {
+  if (cortes.has("mensagens")) {
     limitacoes.push("Histórico de mensagens maior que o teto da consulta: as regras podem ter lido só parte dele.");
   }
 
@@ -482,7 +476,7 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
     operacao: "retomada",
     consultado_em: consultado,
     alcance: "toda a empresa (a chave lê todas as conversas da organização)",
-    cobertura: { total: examinados, examinados, exibidos: p.itens.length, completa: det.msg!.length < TETO_MENSAGENS && convs.length < POR_PAGINA },
+    cobertura: { total: examinados, examinados, exibidos: p.itens.length, completa: cortes.size === 0 && convs.length < POR_PAGINA },
     grupo_exibido: e.grupo ?? "para_avaliar",
     resumo_por_grupo: grupos,
     fora_da_janela: foraDaJanela ?? null,
@@ -578,14 +572,15 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
   let extras: Linha[] = [];
   try {
     const [porId, porContato] = await Promise.all([
-      faltamPorId.length ? ler("conversas", sb.from("conversations").select(campos).eq("organization_id", org).in("id", faltamPorId)) : Promise.resolve([] as Linha[]),
-      faltamPorContato.length
-        ? ler("conversas", sb.from("conversations").select(campos).eq("organization_id", org).in("contact_id", faltamPorContato).order("last_message_at", { ascending: false }))
-        : Promise.resolve([] as Linha[]),
+      porLotes(faltamPorId, (l) => ler("conversas", sb.from("conversations").select(campos).eq("organization_id", org).in("id", l))),
+      porLotes(faltamPorContato, (l) =>
+        ler("conversas", sb.from("conversations").select(`${campos}, last_message_at`).eq("organization_id", org).in("contact_id", l)),
+      ),
     ]);
     // De cada contato com retorno, só a conversa mais recente.
     const vistos = new Set<string>();
-    extras = [...porId, ...porContato.filter((c) => (vistos.has(String(c.contact_id)) ? false : (vistos.add(String(c.contact_id)), true)))];
+    const recentes = [...porContato].sort((a, b) => (ms(b.last_message_at) || 0) - (ms(a.last_message_at) || 0));
+    extras = [...porId, ...recentes.filter((c) => (vistos.has(String(c.contact_id)) ? false : (vistos.add(String(c.contact_id)), true)))];
   } catch (err) {
     return falhaTotal("fila", consultado, err);
   }
@@ -599,12 +594,12 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
   let contatos: Linha[] = [], negocios: Linha[] = [], etapas: Linha[] = [], canais = new Map<string, unknown>();
   try {
     [contatos, negocios, canais] = await Promise.all([
-      contatoIds.length ? ler("contatos", sb.from("contacts").select("id, name, display_name, phone_number, tags").eq("organization_id", org).in("id", contatoIds)) : Promise.resolve([] as Linha[]),
-      contatoIds.length ? ler("negocios", sb.from("crm_leads").select("contact_id, stage_id, updated_at").eq("organization_id", org).eq("status", "open").in("contact_id", contatoIds)) : Promise.resolve([] as Linha[]),
+      porLotes(contatoIds, (l) => ler("contatos", sb.from("contacts").select("id, name, display_name, phone_number, tags").eq("organization_id", org).in("id", l))),
+      porLotes(contatoIds, (l) => ler("negocios", sb.from("crm_leads").select("contact_id, stage_id, updated_at").eq("organization_id", org).eq("status", "open").in("contact_id", l))),
       canaisDeTeste(sb, org, ids([...todas.values(), ...semDono], "channel_session_id")),
     ]);
     const stageIds = ids(negocios, "stage_id");
-    etapas = stageIds.length ? await ler("etapas", sb.from("crm_stages").select("id, name").eq("organization_id", org).in("id", stageIds)) : [];
+    etapas = await porLotes(stageIds, (l) => ler("etapas", sb.from("crm_stages").select("id, name").eq("organization_id", org).in("id", l)));
   } catch (err) {
     return falhaTotal("fila", consultado, err);
   }
