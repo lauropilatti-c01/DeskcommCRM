@@ -147,6 +147,8 @@ async function sessoesComAgente(
 }
 
 const DIA_MS = 24 * 60 * 60 * 1000;
+/** Mensagens do lead lidas por conversa; acima disso a cobertura é incompleta e a conversa fica. */
+const MENSAGENS_LIDAS = 50;
 
 /**
  * (C01) As proteções relidas por conversa logo antes da devolução: caso aberto,
@@ -160,7 +162,7 @@ async function motivoParaSegurar(
   admin: SupabaseClient,
   c: ConversaEmHandoff,
   agora: Date,
-): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pediu_pessoa" | null> {
+): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pediu_pessoa" | "mensagens_demais" | null> {
   const { data: casos, error: erroCasos } = await admin
     .from("agent_cases")
     .select("id")
@@ -186,8 +188,10 @@ async function motivoParaSegurar(
     .eq("direction", "inbound")
     .gte("sent_at", new Date(Math.min(...inicios)).toISOString())
     .order("sent_at", { ascending: false })
-    .limit(50);
+    .limit(MENSAGENS_LIDAS + 1);
   if (erroMensagens) throw new Error(`messages: ${erroMensagens.message}`);
+  // Mais que o lido: o pedido pode estar na que ficou de fora. Fica com a equipe.
+  if ((mensagens ?? []).length > MENSAGENS_LIDAS) return "mensagens_demais";
   const pediu = ((mensagens ?? []) as Array<{ body: string | null }>).some((m) =>
     detectHumanHandoffRequest(m.body ?? ""),
   );
@@ -206,7 +210,7 @@ export async function devolverHandoffsVencidos(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, last_handoff_reason",
+      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, last_handoff_reason, assigned_to_user_name",
     )
     .in("organization_id", orgIds)
     .in("status", ["open", "pending", "claimed", "ai_handling"])
@@ -267,7 +271,25 @@ export async function devolverHandoffsVencidos(
     }
     const r = await devolverAtendimentoAoAgente(
       { supabase: admin, organizationId: conversa.organization_id, actor: ATOR_DO_CRON, requestId },
-      { conversationId: conversa.id, origem: { automatica: { minutos } } },
+      {
+        conversationId: conversa.id,
+        origem: {
+          automatica: {
+            minutos,
+            visto: {
+              status: conversa.status,
+              assignee_kind: conversa.assignee_kind,
+              assigned_to_user_id: conversa.assigned_to_user_id,
+              assigned_to_user_name: conversa.assigned_to_user_name ?? null,
+              assigned_at: conversa.assigned_at,
+              bot_silenced_until: conversa.bot_silenced_until,
+              last_handoff_at: conversa.last_handoff_at,
+              last_handoff_reason: conversa.last_handoff_reason ?? null,
+              last_outbound_at: conversa.last_outbound_at,
+            },
+          },
+        },
+      },
     );
     if (r.ok) {
       devolvidas++;

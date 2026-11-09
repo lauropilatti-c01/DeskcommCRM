@@ -10,4 +10,6 @@ porque não sabia responder. A devolução também não acontece se o agente da
 sessão está pausado ou no modo assistido, para a conversa não ficar sem
 ninguém. Quando o cliente pediu para falar com uma pessoa, a conversa também
 fica com a equipe. Se a leitura dos casos falhar, nada é devolvido.
+Se alguém da equipe assumir, transferir ou responder a conversa no instante
+da devolução, ela continua com essa pessoa.
 Organizações sem o prazo ligado não percebem diferença.

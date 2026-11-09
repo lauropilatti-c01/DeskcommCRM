@@ -142,7 +142,7 @@ vi.mock("@/lib/supabase/admin", () => ({
       // sob prova. Nas demais tabelas o filtro fino continua sendo no-op de
       // propósito: lá quem escolhe é a regra pura (`selecionarVencidas`), e é ela
       // que os casos de cima vigiam.
-      const resolver = () => {
+      const resolver = (limite = Infinity) => {
         if (
           tabela === "agent_cases" &&
           filtros.some((f) => f.metodo === "eq" && f.args[0] === "conversation_id")
@@ -162,7 +162,7 @@ vi.mock("@/lib/supabase/admin", () => ({
                         aplicar(filtros, banco.conversations)
                       : tabela === "ai_agents" || tabela === "agent_cases" || tabela === "messages"
                         ? // C01: pausa/modo do agente, estado do caso e mensagens da conversa são filtros do banco.
-                          aplicar(filtros, banco[tabela])
+                          aplicar(filtros, banco[tabela]).slice(0, limite)
                         : banco[tabela],
                 error: null,
               },
@@ -179,7 +179,7 @@ vi.mock("@/lib/supabase/admin", () => ({
         // `gte` e `order` não cortam nem reordenam neste dublê (cada caso tem uma vencida só).
         gte: () => chain,
         order: () => chain,
-        limit: () => resolver(),
+        limit: (n: number) => resolver(n),
         then: (res: (v: unknown) => unknown) => resolver().then(res),
       };
       return chain;
@@ -261,7 +261,26 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     const [deps, input] = devolver.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
     expect(deps.organizationId).toBe(ORG);
     expect(deps.actor).toEqual({ type: "webhook_source", id: "cron:handoff-devolucao" });
-    expect(input).toEqual({ conversationId: VENCIDA, origem: { automatica: { minutos: 60 } } });
+    expect(input).toEqual({
+      conversationId: VENCIDA,
+      origem: {
+        automatica: {
+          minutos: 60,
+          // C01: o estado visto vai junto — a troca só acontece se ele ainda vale.
+          visto: {
+            status: "pending",
+            assignee_kind: "user",
+            assigned_to_user_id: null,
+            assigned_to_user_name: null,
+            assigned_at: null,
+            bot_silenced_until: "infinity",
+            last_handoff_at: (banco.conversations[0] as { last_handoff_at: string }).last_handoff_at,
+            last_handoff_reason: null,
+            last_outbound_at: null,
+          },
+        },
+      },
+    });
 
     expect(auditar).toHaveBeenCalledTimes(1);
     expect(auditar.mock.calls[0]?.[0]).toMatchObject({
@@ -341,6 +360,21 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     banco.messages = [doLead("oi, quero falar com uma pessoa por favor")];
     await chamar();
     expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 bloqueante 1: 51 mensagens com o pedido na 51ª — cobertura incompleta, fica", async () => {
+    banco.messages = [
+      ...Array.from({ length: 50 }, (_, i) => doLead(`mensagem ${i}`)),
+      doLead("quero falar com uma pessoa"),
+    ];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 bloqueante 1: 50 mensagens sem pedido — lido tudo, volta", async () => {
+    banco.messages = Array.from({ length: 50 }, (_, i) => doLead(`mensagem ${i}`));
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
   });
 
   it("C01 achado 1: negação não é pedido — 'não quero falar com atendente' volta", async () => {

@@ -78,6 +78,8 @@ export interface ConversaEmHandoff {
   status_changed_at: string | null;
   /** Opcional: os dublês antigos não o trazem. */
   last_handoff_reason?: string | null;
+  /** Opcional pelo mesmo motivo; vai no estado visto da troca automática. */
+  assigned_to_user_name?: string | null;
 }
 
 /**

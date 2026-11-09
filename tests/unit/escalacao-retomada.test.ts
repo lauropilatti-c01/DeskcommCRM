@@ -67,6 +67,13 @@ interface CenarioBanco {
    * como o Postgres faria.
    */
   marcaNaEscrita?: boolean;
+  /**
+   * (C01) A conversa como está NA HORA DA ESCRITA. Com ela, o UPDATE da conversa só
+   * casa se cada filtro `eq`/`is` bater com esta linha, como o Postgres faria.
+   */
+  conversaNaEscrita?: Record<string, unknown>;
+  /** (C01) Casos abertos que a conferência depois da troca automática encontra. */
+  casosAbertos?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -77,6 +84,7 @@ interface CenarioBanco {
 function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
   const from = (tabela: string) => {
     let ehUpdate = false;
+    let comFiltroDeAbertos = false;
     const filtros: Array<[string, unknown]> = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const chain: any = {
@@ -85,8 +93,14 @@ function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
         filtros.push([coluna, valor]);
         return chain;
       },
-      is: () => chain,
-      in: () => chain,
+      is: (coluna: string, valor: unknown) => {
+        filtros.push([coluna, valor]);
+        return chain;
+      },
+      in: (coluna: string, valores: unknown[]) => {
+        if (coluna === "status" && valores.includes("awaiting_human")) comFiltroDeAbertos = true;
+        return chain;
+      },
       order: () => chain,
       limit: () => chain,
       update: (valores: Record<string, unknown>) => {
@@ -106,6 +120,12 @@ function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
           const condicionado = filtros.some(([c, v]) => c === "ai_opt_out" && v === false);
           const casa = !(condicionado && cenario.marcaNaEscrita === true);
           return Promise.resolve({ data: casa ? { id: CONTATO } : null, error: null });
+        }
+        if (ehUpdate && tabela === "conversations" && cenario.conversaNaEscrita) {
+          const linha = cenario.conversaNaEscrita;
+          const casa = filtros.every(([c, v]) => !(c in linha) || linha[c] === v);
+          if (casa) Object.assign(linha, cap.updates[cap.updates.length - 1]?.valores ?? {});
+          return Promise.resolve({ data: casa ? { id: CONV } : null, error: null });
         }
         if (ehUpdate) {
           const casa = cenario.updateDaConversaCasa ?? true;
@@ -130,7 +150,7 @@ function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
       },
       then: (res: (v: unknown) => unknown) => {
         const listas: Record<string, unknown[]> = {
-          agent_cases: cenario.chamados ?? [],
+          agent_cases: comFiltroDeAbertos ? (cenario.casosAbertos ?? []) : (cenario.chamados ?? []),
           agent_case_events: cenario.eventosDeChamado ?? [],
           conversation_notes: cenario.notas ?? [],
           crm_leads: cenario.negocios ?? [],
@@ -199,6 +219,19 @@ function cenarioComAtendimentoHumano(over: Partial<CenarioBanco> = {}): CenarioB
     ...over,
   };
 }
+
+/** (C01) O estado que o cron viu: o da conversa passada a humano, com uma resposta da atendente. */
+const VISTO = {
+  status: "claimed",
+  assignee_kind: "user",
+  assigned_to_user_id: ATENDENTE,
+  assigned_to_user_name: "Atendente",
+  assigned_at: "2026-11-09T14:00:00.000000+00:00",
+  bot_silenced_until: "infinity",
+  last_handoff_at: null,
+  last_handoff_reason: null,
+  last_outbound_at: "2026-11-09T14:05:00.000000+00:00",
+};
 
 function novaCaptura(): Captura {
   return { updates: [], inserts: [], rpc: [] };
@@ -363,8 +396,14 @@ describe("devolver o atendimento ao agente", () => {
   it("devolução automática (prazo vencido): o rastro diz que foi o prazo, não uma pessoa", async () => {
     const cap = novaCaptura();
     const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
-    const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, { automatica: { minutos: 60 } });
+    const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, { automatica: { minutos: 60, visto: VISTO } });
     expect(res.ok).toBe(true);
+    // (C01) Sem o release do clique: a troca é a escrita condicional, e o histórico sai igual.
+    expect(cap.rpc.some((r) => r.fn === "fn_conversation_assign")).toBe(false);
+    expect(cap.inserts).toContainEqual({
+      tabela: "conversation_assignment_events",
+      valores: expect.objectContaining({ from_user_id: ATENDENTE, to_user_id: null, reason: "release" }),
+    });
 
     // A autorização do contato entra como REGRA DE AUTOMAÇÃO, não como
     // "retomada_manual": quem investiga por que a IA voltou a falar lê daqui.
@@ -382,6 +421,86 @@ describe("devolver o atendimento ao agente", () => {
     const atividade = cap.inserts.find((i) => i.tabela === "crm_lead_activities");
     expect(atividade?.valores).toMatchObject({ type: "handoff_resolved", actor_kind: "system" });
     expect(JSON.stringify(atividade?.valores)).toContain("automaticamente após 60 min");
+  });
+
+  describe("C01: a troca automática só acontece se ninguém agiu depois da leitura", () => {
+    const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
+    const automatica = { automatica: { minutos: 5, visto: VISTO } };
+    const nadaSaiu = (cap: Captura) => {
+      expect(cap.rpc.some((r) => r.fn === "fn_conversation_assign")).toBe(false);
+      expect(cap.rpc.some((r) => r.fn === "emit_event")).toBe(false);
+      expect(cap.inserts.some((i) => i.tabela === "conversation_assignment_events")).toBe(false);
+      // a trava do contato volta como estava
+      expect(cap.updates.filter((u) => u.tabela === "contacts").at(-1)?.valores).toEqual({ force_human: true });
+    };
+
+    it("a atendente respondeu no meio: nada muda para ela", async () => {
+      const cap = novaCaptura();
+      const linha = { ...VISTO, last_outbound_at: "2026-11-09T14:09:30.000000+00:00" };
+      const res = await retomar(
+        cenarioComAtendimentoHumano({ contato: { id: CONTATO, force_human: true }, conversaNaEscrita: linha }),
+        cap,
+        cron,
+        automatica,
+      );
+      expect(res).toEqual({ ok: false, erro: "assignment_conflict" });
+      expect(linha.assigned_to_user_id).toBe(ATENDENTE);
+      expect(linha.bot_silenced_until).toBe("infinity");
+      nadaSaiu(cap);
+    });
+
+    it("outra pessoa assumiu no meio: a conversa fica com ela", async () => {
+      const cap = novaCaptura();
+      const OUTRA = "77777777-7777-4777-8777-777777777777";
+      const linha = { ...VISTO, assigned_to_user_id: OUTRA, assigned_at: "2026-11-09T14:09:00.000000+00:00" };
+      const res = await retomar(
+        cenarioComAtendimentoHumano({ contato: { id: CONTATO, force_human: true }, conversaNaEscrita: linha }),
+        cap,
+        cron,
+        automatica,
+      );
+      expect(res).toEqual({ ok: false, erro: "assignment_conflict" });
+      expect(linha.assigned_to_user_id).toBe(OUTRA);
+      nadaSaiu(cap);
+    });
+
+    it("caso aberto no meio: a troca é desfeita e volta tudo como estava", async () => {
+      const cap = novaCaptura();
+      const linha: Record<string, unknown> = { ...VISTO };
+      const res = await retomar(
+        cenarioComAtendimentoHumano({
+          contato: { id: CONTATO, force_human: true },
+          conversaNaEscrita: linha,
+          casosAbertos: [{ id: CHAMADO }],
+        }),
+        cap,
+        cron,
+        automatica,
+      );
+      expect(res).toEqual({ ok: false, erro: "assignment_conflict" });
+      expect(linha).toMatchObject({ ...VISTO });
+      expect(cap.updates.filter((u) => u.tabela === "conversations").at(-1)?.valores).not.toHaveProperty(
+        "last_outbound_at",
+      );
+      nadaSaiu(cap);
+    });
+
+    it("nada mudou: a troca acontece", async () => {
+      const cap = novaCaptura();
+      const linha: Record<string, unknown> = { ...VISTO };
+      const res = await retomar(cenarioComAtendimentoHumano({ conversaNaEscrita: linha }), cap, cron, automatica);
+      expect(res.ok).toBe(true);
+      expect(linha).toMatchObject({ assigned_to_user_id: null, assignee_kind: "ai", bot_silenced_until: null });
+    });
+
+    it("automática sem o estado visto: nada é escrito", async () => {
+      const cap = novaCaptura();
+      const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, {
+        automatica: { minutos: 5 },
+      } as unknown as OrigemDaRetomada);
+      expect(res).toMatchObject({ ok: false, erro: "assignment_conflict" });
+      expect(cap.updates).toEqual([]);
+    });
   });
 
   it("negócio ambíguo não vira atividade no card errado", async () => {
@@ -539,7 +658,7 @@ describe("devolver o atendimento ao agente", () => {
       cenarioComAtendimentoHumano({ contato: { id: CONTATO, ai_opt_out: true } }),
       cap,
       cron,
-      { automatica: { minutos: 60 } },
+      { automatica: { minutos: 60, visto: VISTO } },
     );
 
     // O cron chama a MESMA função — o conserto é um só para os dois caminhos.
