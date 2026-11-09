@@ -47,6 +47,7 @@ import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { detectHumanHandoffRequest } from "@/lib/agent-engine/agent/human-handoff";
 import { logger } from "@/lib/logger";
+import { ehOperante } from "@/lib/organizacao/operante";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { buscaEmLotes } from "@/lib/supabase/em-lotes";
 import { autorizaCron } from "@/lib/auth/cron-auth";
@@ -74,11 +75,13 @@ export interface DevolucaoResultado {
 async function prazosPorOrganizacao(admin: SupabaseClient): Promise<Map<string, number>> {
   const { data, error } = await admin
     .from("organizations")
-    .select("id, settings")
+    .select("id, status, settings")
     .not("settings->routing->handoff_return_after_minutes", "is", null);
   if (error) throw new Error(`organizations: ${error.message}`);
   const prazos = new Map<string, number>();
-  for (const row of (data ?? []) as Array<{ id: string; settings: unknown }>) {
+  for (const row of (data ?? []) as Array<{ id: string; status: string | null; settings: unknown }>) {
+    // C01: organização parada (suspensa, arquivada) não tem a fila mexida pelo cron.
+    if (!ehOperante(row.status)) continue;
     const minutos = lerPrazoDeDevolucaoMinutos(row.settings);
     if (minutos !== null) prazos.set(row.id, minutos);
   }

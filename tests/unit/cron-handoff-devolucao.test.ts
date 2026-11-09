@@ -32,7 +32,7 @@ const erroDeLog = vi.fn();
 let acessosAoBanco = 0;
 
 interface Banco {
-  organizations: Array<{ id: string; settings: unknown }>;
+  organizations: Array<{ id: string; status?: string; settings: unknown }>;
   conversations: Array<Record<string, unknown>>;
   ai_agents: Array<Record<string, unknown>>;
   ai_routers: Array<Record<string, unknown>>;
@@ -225,7 +225,7 @@ beforeEach(() => {
   aoReler = null;
   devolver.mockResolvedValue({ ok: true, conversationId: VENCIDA, jaEstavaComOAgente: false });
   banco = {
-    organizations: [{ id: ORG, settings: { routing: { handoff_return_after_minutes: 60 } } }],
+    organizations: [{ id: ORG, status: "active", settings: { routing: { handoff_return_after_minutes: 60 } } }],
     conversations: [conversa(VENCIDA, 61), conversa(RECENTE, 20)],
     ai_agents: [
       {
@@ -309,12 +309,22 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
   });
 
   it("organização sem o prazo: nem lê as conversas (IA-06 de sempre)", async () => {
-    banco.organizations = [{ id: ORG, settings: { routing: {} } }];
+    banco.organizations = [{ id: ORG, status: "active", settings: { routing: {} } }];
     const res = await chamar();
     expect(res.status).toBe(200);
     expect(((await res.json()) as { data: Record<string, number> }).data.organizacoes).toBe(0);
     expect(devolver).not.toHaveBeenCalled();
     expect(auditar).not.toHaveBeenCalled();
+  });
+
+  it("C01: organização parada com prazo: nem lê as conversas", async () => {
+    banco.organizations = [
+      { id: ORG, status: "suspended", settings: { routing: { handoff_return_after_minutes: 60 } } },
+    ];
+    const res = await chamar();
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { data: Record<string, number> }).data.organizacoes).toBe(0);
+    expect(devolver).not.toHaveBeenCalled();
   });
 
   it("sessão sem agente publicado nem roteador: a vencida fica com a pessoa", async () => {

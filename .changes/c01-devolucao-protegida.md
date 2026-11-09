@@ -12,4 +12,5 @@ ninguém. Quando o cliente pediu para falar com uma pessoa, a conversa também
 fica com a equipe. Se a leitura dos casos falhar, nada é devolvido.
 Se alguém da equipe assumir, transferir ou responder a conversa no instante
 da devolução, ela continua com essa pessoa.
+Organização parada (suspensa ou arquivada) não tem conversa devolvida.
 Organizações sem o prazo ligado não percebem diferença.
