@@ -11,6 +11,8 @@
  *   espera, vê o caso e não acontece;
  * - a troca chega primeiro e para antes do COMMIT: quem lê a conversa ainda vê a
  *   atendente (nada intermediário), quem abre caso espera e o caso nasce depois da troca;
+ * - um caso movido para a conversa por UPDATE da chave (a junção de contatos do baseline)
+ *   segura do mesmo jeito que o INSERT;
  * - caso esperando o lead também segura; sem ninguém agir, a troca acontece com o
  *   histórico de atribuição.
  */
@@ -82,9 +84,20 @@ async function linha(conversation: string) {
 const trocar = (p: pg.Pool, c: { contact: string; conversation: string }, visto: EstadoVisto) =>
   transferirSeNadaMudou(p, GOV_ORG, c.conversation, c.contact, visto, "ai_handling");
 
-/** Espera até um comando com este trecho estar parado num lock. */
-async function esperarQueEspere(trecho: string) {
+/** A promessa e se ela já terminou (sem esperar por ela). */
+function acompanhar<T>(p: Promise<T>) {
+  const a = { p, terminou: false };
+  void p.finally(() => (a.terminou = true)).catch(() => undefined);
+  return a;
+}
+
+/**
+ * Espera até um comando com este trecho estar parado num lock OU a operação terminar
+ * (com a trava errada ela não espera: termina, e quem decide é a asserção seguinte).
+ */
+async function esperarTravarOuTerminar(trecho: string, op: { terminou: boolean }) {
   for (let i = 0; i < 200; i++) {
+    if (op.terminou) return;
     const { rows } = await pool.query(
       "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike $1",
       [`%${trecho}%`],
@@ -92,7 +105,16 @@ async function esperarQueEspere(trecho: string) {
     if (rows[0].n > 0) return;
     await new Promise((r) => setTimeout(r, 25));
   }
-  throw new Error(`nenhum comando esperando lock com: ${trecho}`);
+  throw new Error(`nem travou nem terminou: ${trecho}`);
+}
+
+/** O trecho da leitura que trava a linha, igual com qualquer força de trava. */
+const LEITURA_DA_TROCA = "assigned_to_user_name is not distinct from";
+
+/** Devolve a conexão sem transação aberta (um teste que falha não contamina o seguinte). */
+async function devolver(b: pg.PoolClient) {
+  await b.query("rollback").catch(() => undefined);
+  b.release();
 }
 
 /** O mesmo pool, mas a transação da troca para depois do comando que contém `trecho`. */
@@ -156,12 +178,12 @@ describe("C01: troca da devolução automática no banco", () => {
         GOV_AGENT_A,
       ]);
       expect(t.rows).toHaveLength(1);
-      const troca = trocar(pool, c, visto);
-      await esperarQueEspere("for update");
+      const troca = acompanhar(trocar(pool, c, visto));
+      await esperarTravarOuTerminar(LEITURA_DA_TROCA, troca);
       await b.query("commit");
-      expect(await troca).toEqual({ ok: false, erro: "assignment_conflict" });
+      expect(await troca.p).toEqual({ ok: false, erro: "assignment_conflict" });
     } finally {
-      b.release();
+      await devolver(b);
     }
     expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_B, assignee_kind: "user", silencio: "infinity" });
   });
@@ -173,12 +195,12 @@ describe("C01: troca da devolução automática no banco", () => {
     try {
       await b.query("begin");
       await b.query("select public.fn_mark_conversation_message($1,'outbound','já vejo isso',now())", [c.conversation]);
-      const troca = trocar(pool, c, visto);
-      await esperarQueEspere("fn_service_lock");
+      const troca = acompanhar(trocar(pool, c, visto));
+      await esperarTravarOuTerminar("fn_service_lock", troca);
       await b.query("commit");
-      expect(await troca).toEqual({ ok: false, erro: "assignment_conflict" });
+      expect(await troca.p).toEqual({ ok: false, erro: "assignment_conflict" });
     } finally {
-      b.release();
+      await devolver(b);
     }
     expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A, silencio: "infinity" });
   });
@@ -190,12 +212,12 @@ describe("C01: troca da devolução automática no banco", () => {
     try {
       await b.query("begin");
       await abrirCaso(b, c.conversation);
-      const troca = trocar(pool, c, visto);
-      await esperarQueEspere("for update");
+      const troca = acompanhar(trocar(pool, c, visto));
+      await esperarTravarOuTerminar(LEITURA_DA_TROCA, troca);
       await b.query("commit");
-      expect(await troca).toEqual({ ok: false, erro: "assignment_conflict" });
+      expect(await troca.p).toEqual({ ok: false, erro: "assignment_conflict" });
     } finally {
-      b.release();
+      await devolver(b);
     }
     expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A, silencio: "infinity" });
   });
@@ -205,26 +227,47 @@ describe("C01: troca da devolução automática no banco", () => {
     const visto = await lerVisto(c.conversation);
     const { p, parada, soltar } = poolQuePara("update public.conversations");
     const troca = trocar(p, c, visto);
-    await parada;
+    try {
+      await parada;
 
-    // Consumidor concorrente: nada intermediário à vista.
-    expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A, assignee_kind: "user", silencio: "infinity" });
+      // Consumidor concorrente: nada intermediário à vista.
+      expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A, assignee_kind: "user", silencio: "infinity" });
 
-    // Quem abre caso agora espera a troca (a chave estrangeira pede a mesma linha).
-    const caso = abrirCaso(pool, c.conversation);
-    await esperarQueEspere("insert into agent_cases");
+      // Quem abre caso agora fica preso até o COMMIT da troca (a chave estrangeira pede a
+      // mesma linha). Com trava mais fraca, o caso entraria aqui, com a troca ainda aberta.
+      const caso = acompanhar(abrirCaso(pool, c.conversation));
+      await esperarTravarOuTerminar("insert into agent_cases", caso);
+      expect(caso.terminou).toBe(false);
 
-    soltar();
-    expect(await troca).toBeNull();
-    await caso;
+      soltar();
+      expect(await troca).toBeNull();
+      await caso.p;
+    } finally {
+      soltar();
+    }
     expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: null, assignee_kind: "ai" });
-    const { rows } = await pool.query(
-      `select count(*)::int as n from agent_cases a
-         join conversation_assignment_events e on e.conversation_id = a.conversation_id and e.reason = 'release'
-        where a.conversation_id = $1 and a.created_at >= e.created_at`,
-      [c.conversation],
-    );
+    const { rows } = await pool.query("select count(*)::int as n from agent_cases where conversation_id = $1", [c.conversation]);
     expect(rows[0].n).toBe(1);
+  });
+
+  it("caso movido para a conversa (junção de contatos, baseline) segurando a linha: a troca espera e não acontece", async () => {
+    const c = await conversaComAtendente();
+    const outra = await conversaComAtendente();
+    await abrirCaso(pool, outra.conversation);
+    const visto = await lerVisto(c.conversation);
+    const b = await pool.connect();
+    try {
+      await b.query("begin");
+      // O mesmo UPDATE do baseline: muda a chave estrangeira, e o Postgres trava a linha nova.
+      await b.query("update agent_cases set conversation_id = $1 where conversation_id = $2", [c.conversation, outra.conversation]);
+      const troca = acompanhar(trocar(pool, c, visto));
+      await esperarTravarOuTerminar(LEITURA_DA_TROCA, troca);
+      await b.query("commit");
+      expect(await troca.p).toEqual({ ok: false, erro: "assignment_conflict" });
+    } finally {
+      await devolver(b);
+    }
+    expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A, silencio: "infinity" });
   });
 
   it("caso esperando o lead também segura", async () => {
