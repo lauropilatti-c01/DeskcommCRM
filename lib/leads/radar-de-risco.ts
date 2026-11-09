@@ -26,6 +26,7 @@ import {
   RISK_COLD_HOURS,
   type RiskBucket,
 } from "@/lib/leads/risk-radar";
+import { buscaEmLotes } from "@/lib/supabase/em-lotes";
 
 // ponytail: teto do pool varrido (leads abertos mais frios primeiro). Escala do
 // tenant-alvo (~centenas de leads abertos) cabe nisso; se um tenant estourar, vira
@@ -237,8 +238,10 @@ export async function carregaRadarDeRisco(
   const convByContact = new Map<string, { id: string; assignee_kind: "user" | "ai" | null }>();
   const nameByContact = new Map<string, string | null>();
 
-  if (contactIds.length > 0) {
-    const [followups, convs, contacts] = await Promise.all([
+  // Em lotes (ver em-lotes.ts). Falha aqui não pode virar "sem follow-up": o
+  // negócio em voo apareceria como abandono.
+  const [followups, convs, contacts] = await Promise.all([
+    buscaEmLotes(contactIds, (lote) =>
       admin
         .from("cron_jobs")
         .select("contact_id, next_run_at")
@@ -246,31 +249,37 @@ export async function carregaRadarDeRisco(
         .eq("kind", "at")
         .eq("enabled", true)
         .gt("next_run_at", nowIso)
-        .in("contact_id", contactIds),
+        .in("contact_id", lote),
+    ),
+    buscaEmLotes(contactIds, (lote) =>
       admin
         .from("conversations")
         .select("id, contact_id, assignee_kind")
         .eq("organization_id", organizationId)
-        .in("contact_id", contactIds),
+        .in("contact_id", lote),
+    ),
+    buscaEmLotes(contactIds, (lote) =>
       admin
         .from("contacts")
         .select("id, name, display_name")
         .eq("organization_id", organizationId)
-        .in("id", contactIds),
-    ]);
+        .in("id", lote),
+    ),
+  ]);
+  const erroEmLote = followups.error ?? convs.error ?? contacts.error;
+  if (erroEmLote) throw new Error(`radar_query_failed: ${erroEmLote.message}`);
 
-    for (const f of followups.data ?? []) {
-      const prev = followupByContact.get(f.contact_id);
-      if (!prev || f.next_run_at < prev) followupByContact.set(f.contact_id, f.next_run_at);
+  for (const f of followups.data) {
+    const prev = followupByContact.get(f.contact_id);
+    if (!prev || f.next_run_at < prev) followupByContact.set(f.contact_id, f.next_run_at);
+  }
+  for (const c of convs.data) {
+    if (!convByContact.has(c.contact_id)) {
+      convByContact.set(c.contact_id, { id: c.id, assignee_kind: c.assignee_kind ?? null });
     }
-    for (const c of convs.data ?? []) {
-      if (!convByContact.has(c.contact_id)) {
-        convByContact.set(c.contact_id, { id: c.id, assignee_kind: c.assignee_kind ?? null });
-      }
-    }
-    for (const p of contacts.data ?? []) {
-      nameByContact.set(p.id, nomeDoContato(p));
-    }
+  }
+  for (const p of contacts.data) {
+    nameByContact.set(p.id, nomeDoContato(p));
   }
 
   const agenda = await protecaoAgendaSupabase(admin, organizationId, contactIds, now);

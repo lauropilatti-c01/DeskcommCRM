@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 
-import { LOTE_DE_CONTATOS, protecaoAgendaSupabase } from "@/lib/agenda/protecao-followup";
+import { protecaoAgendaSupabase } from "@/lib/agenda/protecao-followup";
 import { calculaBucketsAtuais } from "@/lib/leads/risk-seed";
+import { IDS_POR_LOTE } from "@/lib/supabase/em-lotes";
 
 /**
  * Lista grande no `in` derrubava o vigia de risco: o PostgREST ecoa a consulta no
@@ -73,7 +74,7 @@ function duble(opcoes: { falharCronJobs?: boolean } = {}) {
 
 function cobreTodosEmLotes(lista: string[][] | undefined) {
   expect(lista?.length).toBeGreaterThan(1);
-  for (const l of lista!) expect(l.length).toBeLessThanOrEqual(LOTE_DE_CONTATOS);
+  for (const l of lista!) expect(l.length).toBeLessThanOrEqual(IDS_POR_LOTE);
   expect(new Set(lista!.flat())).toEqual(new Set(contatos));
 }
 

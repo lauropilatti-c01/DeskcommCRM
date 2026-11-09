@@ -1,8 +1,9 @@
-import { LOTE_DE_CONTATOS, protecaoAgendaSupabase } from "@/lib/agenda/protecao-followup";
+import { protecaoAgendaSupabase } from "@/lib/agenda/protecao-followup";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { classifyRisk, resolveStageWindow, type RiskBucket } from "@/lib/leads/risk-radar";
 import { sinceDoBucket } from "@/lib/leads/risk-since";
+import { buscaEmLotes } from "@/lib/supabase/em-lotes";
 
 /**
  * A ESTREIA do estado de risco: grava o que JÁ existe, sem mentir sobre quando
@@ -131,21 +132,21 @@ async function coletaEClassifica(
   // que ele é. A fonte é a mesma que o radar usa.
   const contactIds = [...new Set(leads.map((l) => l.contact_id).filter((c): c is string => !!c))];
   const followupPorContato = new Set<string>();
-  // Em lotes pelo mesmo motivo da agenda (LOTE_DE_CONTATOS); e a falha para a
-  // passada em vez de deixar quem tem follow-up marcado como abandono.
-  for (let i = 0; i < contactIds.length; i += LOTE_DE_CONTATOS) {
-    const { data: jobs, error: jobsErr } = await admin
+  // Em lotes (ver em-lotes.ts); e a falha para a passada em vez de deixar quem
+  // tem follow-up marcado como abandono.
+  const { data: jobs, error: jobsErr } = await buscaEmLotes(contactIds, (lote) =>
+    admin
       .from("cron_jobs")
       .select("contact_id")
       .eq("organization_id", organizationId)
       .eq("kind", "at")
       .eq("enabled", true)
       .gt("next_run_at", now.toISOString())
-      .in("contact_id", contactIds.slice(i, i + LOTE_DE_CONTATOS));
-    if (jobsErr) throw new Error(`seed de risco (follow-ups): ${jobsErr.message}`);
-    for (const j of (jobs ?? []) as Array<{ contact_id: string }>) {
-      followupPorContato.add(j.contact_id);
-    }
+      .in("contact_id", lote),
+  );
+  if (jobsErr) throw new Error(`seed de risco (follow-ups): ${jobsErr.message}`);
+  for (const j of jobs as Array<{ contact_id: string }>) {
+    followupPorContato.add(j.contact_id);
   }
 
   const agenda = await protecaoAgendaSupabase(admin, organizationId, contactIds, now);
