@@ -7,8 +7,8 @@
  *
  * Nada aqui escreve: sem envio, sem etiqueta, sem campo, sem agendamento, sem rascunho gravado. A
  * identidade não vem do modelo: `atendente` só filtra a fila; "minha fila" exige o vínculo `pessoa:`
- * gravado na chave pelo administrador e conferido a cada chamada. `apenasHumano` no catálogo: o agente
- * publicado (Marina) não alcança esta ferramenta.
+ * gravado na chave pelo administrador e conferido a cada chamada. Só pessoa: `apenasHumano` no catálogo
+ * tira a ferramenta do turno do agente publicado (Marina), e o handler recusa qualquer chave de agente.
  *
  * Contrato: `docs/comercial/operacoes/contrato.md` no repositório do CRM agêntico (CRM-catalogo-operacoes).
  */
@@ -53,6 +53,17 @@ export const crmComercialConsultar: McpToolDefinition<typeof shape> = {
   requiresRole: "agent",
   requiresScope: "mcp:read",
   handler: async (input, ctx) => {
+    // Só pessoa: o agente em turno com um lead não lê a fila nem as conversas dos outros leads. A
+    // exclusão do turno (`apenasHumano`) não monta a ferramenta; esta trava vale para qualquer chave
+    // do agente, mesmo fora do turno. `requiresRole` não separa: o agente (ai_operator) fica acima de agent.
+    if (ctx.actor.type === "ai_agent" || ctx.role === "ai_operator") {
+      return {
+        operacao: input.operacao,
+        recusa: "so_pessoa",
+        mensagem: "Esta consulta é das atendentes, pelo Claude delas. O agente de atendimento não a usa.",
+        nenhum_envio_realizado: true,
+      };
+    }
     const agora = new Date();
     const base = env.NEXT_PUBLIC_APP_URL;
     const org = ctx.organizationId;

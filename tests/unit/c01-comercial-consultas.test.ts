@@ -200,6 +200,22 @@ const texto = (v: unknown) => JSON.stringify(v);
 
 // ---------------------------------------------------------------------------
 
+describe("só pessoa", () => {
+  it("a chave do agente é recusada antes de qualquer leitura", async () => {
+    const { crmComercialConsultar } = await import("@/lib/mcp/tools/comercial");
+    const semBanco = new Proxy({}, { get: () => { throw new Error("leu o banco"); } });
+    for (const quem of [
+      { role: "ai_operator", actor: { type: "api_token", id: "t", role: "ai_operator" } },
+      { role: "agent", actor: { type: "ai_agent", id: "run", role: "agent", api_token_id: "t" } },
+    ]) {
+      const r = await crmComercialConsultar.handler({ operacao: "retomada", limite: 10 } as never, {
+        organizationId: A, apiTokenId: "t", requestId: "r", supabase: semBanco, ...quem,
+      } as never);
+      expect(r).toMatchObject({ recusa: "so_pessoa", nenhum_envio_realizado: true });
+    }
+  });
+});
+
 describe("retomada", () => {
   it("separa os grupos pelas proteções e tira o celular de teste", async () => {
     const c = cenario();

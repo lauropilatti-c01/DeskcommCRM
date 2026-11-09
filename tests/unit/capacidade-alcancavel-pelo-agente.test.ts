@@ -125,6 +125,15 @@ const ESCRITA_QUE_E_TRABALHO_DE_ATENDENTE: ReadonlyArray<string> = [
   "crm_create_conversation_draft",
 ];
 
+/**
+ * (C01) Leitura de atendente que o papel não consegue separar do agente: a rota equivalente (a caixa de
+ * entrada) pede `agent`, e `ai_operator` fica acima de `agent`. A trava é o handler, que recusa a chave
+ * do agente; o teste `c01-comercial-consultas` prova a recusa.
+ */
+const SO_PESSOA_PELO_HANDLER: Record<string, string> = {
+  crm_comercial_consultar: "catálogo das atendentes: fila e conversas de todos os leads; o handler recusa ai_agent/ai_operator",
+};
+
 function alcancavelPeloAgente(requiresRole: Role): boolean {
   return ROLE_RANK[PAPEL_DO_AGENTE_PUBLICADO] >= ROLE_RANK[requiresRole];
 }
@@ -156,6 +165,7 @@ describe("catálogo de tools — papel exigido e alcance real do agente", () => 
     const mentirosas = allTools
       .filter((t) => catalogEntry(t.name)?.apenasHumano)
       .filter((t) => alcancavelPeloAgente(t.requiresRole))
+      .filter((t) => !(t.name in SO_PESSOA_PELO_HANDLER))
       .map((t) => t.name);
     expect(mentirosas).toEqual([]);
   });
