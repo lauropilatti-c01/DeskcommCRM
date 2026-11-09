@@ -47,7 +47,7 @@ let tabelaComErro: string | null;
 
 /** Um filtro que o código de produção pediu ao PostgREST, como ele o pediu. */
 interface Filtro {
-  metodo: "not" | "is" | "in" | "eq";
+  metodo: "not" | "is" | "in" | "eq" | "gt" | "order";
   args: unknown[];
 }
 let filtrosPorTabela: Record<string, Filtro[]>;
@@ -94,12 +94,25 @@ function navegarJsonb(coluna: string, linha: Record<string, unknown>): unknown {
 function passa(f: Filtro, linha: Record<string, unknown>): boolean {
   const [coluna, a, b] = f.args as [string, unknown, unknown];
   switch (f.metodo) {
-    case "not":
+    case "not": {
       // Um filtro que este avaliador não modela precisa ESTOURAR, nunca passar
       // batido: um `every` que devolve true para o desconhecido transforma
       // "não medi" em "está certo", e a prova abaixo viraria decoração.
+      const v = navegarJsonb(coluna, linha);
+      if (a === "in" && typeof b === "string" && /^\(.*\)$/.test(b)) {
+        // C01: `not in` do PostgREST, lista "(a,b)"; NULL não passa (como no Postgres).
+        return !ehSqlNull(v) && !b.slice(1, -1).split(",").includes(String(v));
+      }
       if (a !== "is" || b !== null) throw new Error(`not(${String(a)}) não modelado`);
-      return !ehSqlNull(navegarJsonb(coluna, linha));
+      return !ehSqlNull(v);
+    }
+    case "gt": {
+      // C01: comparação de instantes (as colunas comparadas aqui são timestamptz); NULL não passa.
+      const v = navegarJsonb(coluna, linha);
+      return !ehSqlNull(v) && Date.parse(String(v)) > Date.parse(String(a));
+    }
+    case "order":
+      return true;
     case "is":
       if (a !== null) throw new Error(`is(${String(a)}) não modelado`);
       return ehSqlNull(navegarJsonb(coluna, linha));
@@ -115,6 +128,31 @@ function aplicar(
   linhas: ReadonlyArray<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
   return linhas.filter((linha) => filtros.every((f) => passa(f, linha)));
+}
+
+/**
+ * C01: `order` do PostgREST, chave por chave (desc põe NULL primeiro, asc por último, como o
+ * Postgres). Só em `messages`, onde a última mensagem do lead decide a devolução.
+ */
+function ordenar(
+  filtros: readonly Filtro[],
+  linhas: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const chaves = filtros
+    .filter((f) => f.metodo === "order")
+    .map((f) => ({ coluna: f.args[0] as string, asc: (f.args[1] as { ascending?: boolean } | undefined)?.ascending !== false }));
+  return [...linhas].sort((x, y) => {
+    for (const { coluna, asc } of chaves) {
+      const vx = navegarJsonb(coluna, x);
+      const vy = navegarJsonb(coluna, y);
+      if (ehSqlNull(vx) && ehSqlNull(vy)) continue;
+      if (ehSqlNull(vx)) return asc ? 1 : -1;
+      if (ehSqlNull(vy)) return asc ? -1 : 1;
+      const cmp = String(vx) < String(vy) ? -1 : String(vx) > String(vy) ? 1 : 0;
+      if (cmp !== 0) return asc ? cmp : -cmp;
+    }
+    return 0;
+  });
 }
 
 // `vi.mock` é içado acima das constantes: o segredo vai literal aqui e em `SEGREDO`.
@@ -164,8 +202,11 @@ vi.mock("@/lib/supabase/admin", () => ({
                       ? // Aplica os filtros modelados (org, status, is_group); o `.or`
                         // segue no-op — quem corta a faixa é `selecionarVencidas`.
                         aplicar(filtros, banco.conversations)
-                      : tabela === "ai_agents" || tabela === "agent_cases" || tabela === "messages"
-                        ? // C01: pausa/modo do agente, estado do caso e mensagens da conversa são filtros do banco.
+                      : tabela === "messages"
+                        ? // C01: mensagens da conversa: filtros, ordem e limite do banco.
+                          ordenar(filtros, aplicar(filtros, banco.messages)).slice(0, limite)
+                      : tabela === "ai_agents" || tabela === "agent_cases"
+                        ? // C01: pausa/modo do agente e estado do caso são filtros do banco.
                           aplicar(filtros, banco[tabela]).slice(0, limite)
                         : banco[tabela],
                 error: null,
@@ -180,10 +221,11 @@ vi.mock("@/lib/supabase/admin", () => ({
         is: registrar("is"),
         eq: registrar("eq"),
         or: () => chain,
-        // `gte` e `order` não cortam nem reordenam neste dublê (cada caso tem uma vencida só).
+        // `gte` não corta neste dublê (cada caso tem uma vencida só). `gt` corta e `order`
+        // reordena (só em `messages`): a última mensagem do lead e a resposta depois dela são a prova.
         gte: () => chain,
-        gt: () => chain,
-        order: () => chain,
+        gt: registrar("gt"),
+        order: registrar("order"),
         limit: (n: number) => resolver(n),
         then: (res: (v: unknown) => unknown) => resolver().then(res),
       };
@@ -378,42 +420,69 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
   const doLead = (body: string) => ({ organization_id: ORG, conversation_id: VENCIDA, direction: "inbound", body });
 
   const ha = (horas: number) => new Date(Date.now() - horas * 3_600_000).toISOString();
-  const doLeadEm = (horas: number, type = "text") => ({
-    organization_id: ORG, conversation_id: VENCIDA, direction: "inbound", type, body: "oi", sent_at: ha(horas), created_at: ha(horas),
+  let seq = 0;
+  const msg = (direction: "inbound" | "outbound", horas: number, type = "text") => ({
+    id: `m${++seq}`, organization_id: ORG, conversation_id: VENCIDA, direction, type, body: "oi", sent_at: ha(horas), created_at: ha(horas),
   });
-  const daEquipeEm = (horas: number) => ({
-    organization_id: ORG, conversation_id: VENCIDA, direction: "outbound", type: "text", body: "ok", sent_at: ha(horas), created_at: ha(horas),
-  });
+  const doLeadEm = (horas: number, type = "text") => msg("inbound", horas, type);
+  const daEquipeEm = (horas: number) => msg("outbound", horas);
+  const fica = async () => { await chamar(); expect(devolver).not.toHaveBeenCalled(); };
+  const volta = async () => { await chamar(); expect(devolver).toHaveBeenCalledTimes(1); };
 
   it("C01 (09/11): lead sem resposta há mais de 23 h — fica com a equipe (o agente não responderia e ela sumiria da fila)", async () => {
     banco.messages = [doLeadEm(30)];
-    await chamar();
-    expect(devolver).not.toHaveBeenCalled();
+    await fica();
+  });
+
+  it("C01 (09/11): pergunta velha sem resposta seguida de reação — fica", async () => {
+    banco.messages = [doLeadEm(30), doLeadEm(29, "reaction")];
+    await fica();
+  });
+
+  it("C01 (09/11): pergunta velha sem resposta seguida de mensagem de sistema — fica", async () => {
+    banco.messages = [doLeadEm(30), doLeadEm(29, "system")];
+    await fica();
+  });
+
+  it("C01 (09/11): pergunta recente sem resposta seguida de reação — fica (a devolução não pediria turno)", async () => {
+    banco.messages = [doLeadEm(2), doLeadEm(1, "reaction")];
+    await fica();
   });
 
   it("C01 (09/11): mensagem velha já respondida depois — volta", async () => {
     banco.messages = [doLeadEm(30), daEquipeEm(29)];
-    await chamar();
-    expect(devolver).toHaveBeenCalledTimes(1);
+    await volta();
+  });
+
+  it("C01 (09/11): pergunta respondida e depois só reação — volta (nada pendente)", async () => {
+    banco.messages = [doLeadEm(3), daEquipeEm(2), doLeadEm(1, "reaction")];
+    await volta();
+  });
+
+  it("C01 (09/11): resposta da equipe ANTES da pergunta velha não conta — fica", async () => {
+    banco.messages = [daEquipeEm(31), doLeadEm(30)];
+    await fica();
+  });
+
+  it("C01 (09/11): a última é a mais nova pela data, não pela ordem da lista — pergunta recente volta", async () => {
+    banco.messages = [doLeadEm(30), doLeadEm(2)];
+    await volta();
   });
 
   it("C01 (09/11): mensagem sem resposta dentro das 23 h — volta (a devolução pede o turno)", async () => {
     banco.messages = [doLeadEm(2)];
-    await chamar();
-    expect(devolver).toHaveBeenCalledTimes(1);
+    await volta();
   });
 
-  it("C01 (09/11): reação velha não é mensagem pendente — volta", async () => {
+  it("C01 (09/11): reação velha isolada não é mensagem pendente — volta", async () => {
     banco.messages = [doLeadEm(30, "reaction")];
-    await chamar();
-    expect(devolver).toHaveBeenCalledTimes(1);
+    await volta();
   });
 
   it("C01 (09/11): leitura da resposta que falha não devolve", async () => {
     banco.messages = [doLeadEm(30)];
     tabelaComErro = "messages";
-    await chamar();
-    expect(devolver).not.toHaveBeenCalled();
+    await fica();
   });
 
   it("C01 achado 1: o lead pediu uma pessoa por texto durante o atendimento humano — fica", async () => {
