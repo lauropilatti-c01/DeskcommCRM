@@ -70,6 +70,8 @@ export interface ConversaDaRetomada {
   texto: string | null;
   entregue: boolean;
   texto_marina: string | null;
+  /** Última mensagem que a Marina mandou de fato (via IA, sem ser retomada); só a promessa usa. */
+  texto_ia?: string | null;
   texto_lead: string | null;
   t1_neste_silencio: boolean;
   ultimo_t1: string | null;
@@ -164,7 +166,9 @@ export interface ProtecoesExtras {
 
 /**
  * TODAS as proteções que valem, cada uma calculada à parte — não só a primeira. A ordem é a de
- * exibição. "Promessa" e "formulário" só contam quando a última mensagem é da Marina, como na regra.
+ * exibição. "Formulário" só conta quando a última mensagem é da Marina, como na regra. "Promessa" conta
+ * também na última mensagem da Marina (`texto_ia`): uma mensagem do sistema depois da promessa não a
+ * desfaz (revisão Codex da A1, 08/11).
  */
 export function protecoesDaRetomada(
   c: ConversaDaRetomada,
@@ -182,7 +186,7 @@ export function protecoesDaRetomada(
     ["horario_na_proxima_acao", HORARIO.test(c.proxima_acao ?? "")],
     ["lead_recusou", RECUSA.test(c.texto_lead ?? "")],
     ["turno_na_fila", c.fila],
-    ["promessa_de_retorno", daMarina && PROMESSA.test(c.texto ?? "")],
+    ["promessa_de_retorno", (daMarina && PROMESSA.test(c.texto ?? "")) || PROMESSA.test(c.texto_ia ?? "")],
     ["formulario", daMarina && c.interativo === "flow"],
     ["resposta_automatica", AUTOMATICA.test(c.texto_lead ?? "")],
     ["modelo_sem_resposta", modeloSemResposta(c, modelo24h)],

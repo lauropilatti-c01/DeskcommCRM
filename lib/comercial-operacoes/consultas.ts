@@ -178,6 +178,7 @@ export async function pessoaDaChave(sb: SupabaseClient, org: string, apiTokenId:
     .select("user_id, role")
     .eq("organization_id", org)
     .eq("user_id", userId)
+    .is("revoked_at", null)
     .maybeSingle();
   const papel = s((membro as Linha | null)?.role);
   if (!papel || !["agent", "manager", "admin"].includes(papel)) return null;
@@ -303,11 +304,21 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
           cortes,
         ),
       ),
-      porLotes(contatos, (l) => ler("acompanhamentos", sb.from("followup_enrollments").select("contact_id, status, steps_taken, updated_at").eq("organization_id", org).in("contact_id", l))),
-      porLotes(conversas, (l) => ler("casos", sb.from("agent_cases").select("conversation_id").eq("organization_id", org).in("conversation_id", l).in("status", ["awaiting_human", "escalated"]))),
-      porLotes(contatos, (l) => ler("fila_de_turnos", sb.from("job_queue").select("contact_id").eq("organization_id", org).in("contact_id", l).not("status", "in", "(done,failed,dead)"))),
-      porLotes(contatos, (l) => ler("negocios", sb.from("crm_leads").select("contact_id, retorno:custom_fields->>retorno_combinado, proxima:custom_fields->>next_action").eq("organization_id", org).in("contact_id", l))),
-      porLotes(contatos, (l) => ler("retornos_agendados", sb.from("cron_jobs").select("contact_id, next_run_at").eq("organization_id", org).in("contact_id", l).eq("kind", "at").eq("job_kind", "followup_turn").eq("enabled", true).is("cancelled_at", null))),
+      // As fontes de proteção vão em páginas: um corte do servidor não pode esconder uma proteção (revisão Codex da A1).
+      porLotes(contatos, (l) =>
+        lerPaginas(
+          "acompanhamentos",
+          // Só o que pode proteger: ativo, ou que agiu depois da última do lead (sempre nas últimas 24 h).
+          () => sb.from("followup_enrollments").select("contact_id, status, steps_taken, updated_at").eq("organization_id", org).in("contact_id", l)
+            .or(`status.eq.active,and(steps_taken.gt.0,status.neq.cancelled,updated_at.gt."${desde24h}")`),
+          TETO_MENSAGENS,
+          cortes,
+        ),
+      ),
+      porLotes(conversas, (l) => lerPaginas("casos", () => sb.from("agent_cases").select("conversation_id").eq("organization_id", org).in("conversation_id", l).in("status", ["awaiting_human", "escalated"]), TETO_MENSAGENS, cortes)),
+      porLotes(contatos, (l) => lerPaginas("fila_de_turnos", () => sb.from("job_queue").select("contact_id").eq("organization_id", org).in("contact_id", l).not("status", "in", "(done,failed,dead)"), TETO_MENSAGENS, cortes)),
+      porLotes(contatos, (l) => lerPaginas("negocios", () => sb.from("crm_leads").select("contact_id, retorno:custom_fields->>retorno_combinado, proxima:custom_fields->>next_action").eq("organization_id", org).in("contact_id", l), TETO_MENSAGENS, cortes)),
+      porLotes(contatos, (l) => lerPaginas("retornos_agendados", () => sb.from("cron_jobs").select("contact_id, next_run_at").eq("organization_id", org).in("contact_id", l).eq("kind", "at").eq("job_kind", "followup_turn").eq("enabled", true).is("cancelled_at", null), TETO_MENSAGENS, cortes)),
       canaisDeTeste(sb, org, ids(convs, "channel_session_id")),
     ]);
     det = { ct, dm, msg, acomp, casos, fila, negocios, retornos };
@@ -330,8 +341,14 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
   if (convs.length >= POR_PAGINA) {
     limitacoes.push(`Mais de ${POR_PAGINA} conversas com a janela aberta: a leitura parou nas ${POR_PAGINA} mais antigas.`);
   }
-  if (cortes.has("mensagens")) {
-    limitacoes.push("Histórico de mensagens maior que o teto da consulta: as regras podem ter lido só parte dele.");
+  if (cortes.size > 0) {
+    const cortadas = [...cortes].join(", ");
+    return {
+      ...envelopeVazio("retomada", consultado),
+      cobertura: { total: convs.length, examinados: 0, exibidos: 0, completa: false },
+      fontes: [...[...cortes].map((nome): Fonte => ({ nome, estado: "falhou", motivo: "resposta maior que o teto da leitura" })), FONTE_COMPRAS],
+      limitacoes: [`Não foi possível conferir ${cortadas} por inteiro: sem isso uma proteção pode ficar escondida, e a lista não sai.`],
+    };
   }
 
   const contatoPor = new Map(det.ct!.map((c) => [String(c.id), c]));
@@ -424,6 +441,7 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
       texto: s(ultima.body),
       entregue: s(ultima.delivered_at) !== null || s(ultima.read_at) !== null,
       texto_marina: s(msgs.find((m) => m.direction === "outbound" && !s(m.retomada))?.body),
+      texto_ia: s(msgs.find((m) => m.direction === "outbound" && m.sent_via === "ai" && !s(m.retomada))?.body),
       texto_lead: s(msgs.find((m) => m.direction === "inbound")?.body),
       t1_neste_silencio: msgs.some((m) => m.retomada === "T1" && ms(m._em) > ms(ultimaLead)),
       ultimo_t1: t1s.length ? t1s.sort()[t1s.length - 1]! : null,
@@ -476,7 +494,7 @@ export async function consultarRetomada(e: EntradaDaRetomada): Promise<Envelope>
     operacao: "retomada",
     consultado_em: consultado,
     alcance: "toda a empresa (a chave lê todas as conversas da organização)",
-    cobertura: { total: examinados, examinados, exibidos: p.itens.length, completa: cortes.size === 0 && convs.length < POR_PAGINA },
+    cobertura: { total: examinados, examinados, exibidos: p.itens.length, completa: convs.length < POR_PAGINA },
     grupo_exibido: e.grupo ?? "para_avaliar",
     resumo_por_grupo: grupos,
     fora_da_janela: foraDaJanela ?? null,
@@ -786,9 +804,11 @@ export async function consultarConversa(e: { sb: SupabaseClient; org: string; ag
   }
   const aberto = negocios.filter((n) => n.status === "open").sort((a, b) => ms(b.updated_at) - ms(a.updated_at))[0] ?? negocios[0];
   let etapa: string | null = null;
+  let etapaFalhou = false;
   if (aberto && s(aberto.stage_id)) {
-    const { data } = await sb.from("crm_stages").select("name").eq("organization_id", org).eq("id", String(aberto.stage_id)).maybeSingle();
+    const { data, error } = await sb.from("crm_stages").select("name").eq("organization_id", org).eq("id", String(aberto.stage_id)).maybeSingle();
     etapa = s((data as Linha | null)?.name);
+    etapaFalhou = error !== null;
   }
   // Campos comerciais do negócio; os que começam com "_" são controle interno do CRM.
   const campos: Record<string, string> = {};
@@ -853,7 +873,10 @@ export async function consultarConversa(e: { sb: SupabaseClient; org: string; ag
     itens: [pacote],
     exclusoes: {},
     proximo_cursor: null,
-    limitacoes: (total ?? 0) > mensagens.length ? [`Mostrei as ${mensagens.length} mensagens mais recentes de ${total}. Para ver as anteriores, abra a conversa pelo link.`] : [],
+    limitacoes: [
+      ...((total ?? 0) > mensagens.length ? [`Mostrei as ${mensagens.length} mensagens mais recentes de ${total}. Para ver as anteriores, abra a conversa pelo link.`] : []),
+      ...(etapaFalhou ? ["Não foi possível conferir a etapa do funil: ela aparece vazia, mas pode existir."] : []),
+    ],
     nenhum_envio_realizado: true,
   };
 }

@@ -46,6 +46,11 @@ function clausula(col: string, op: string, v: string): Filtro {
     case "neq": return (l) => valor(l, col) !== null && String(valor(l, col)) !== v;
     case "is": return (l) => (v === "null" ? valor(l, col) === null : String(valor(l, col)) === v);
     case "in": return (l) => lista(v).includes(String(valor(l, col)));
+    case "gt": return (l) => {
+      const x = valor(l, col);
+      if (x === null) return false;
+      return typeof x === "number" ? x > Number(v) : String(x) > v;
+    };
     default: throw new Error(`operador ${op} não previsto no banco falso`);
   }
 }
@@ -93,11 +98,16 @@ function bancoFalso(tabelas: Record<string, Linha[]>, falhas: Set<string> = new 
       is(c: string, v: null) { filtros.push((l) => valor(l, c) === v); return q; },
       not(c: string, op: string, v: unknown) { const f = clausula(c, op, String(v)); filtros.push((l) => !f(l)); return q; },
       or(expr: string) {
-        const fs = expr.split(/,(?![^(]*\))/).map((p) => {
-          const [col, ...resto] = p.split(".");
+        const lerClausula = (p: string): Filtro => {
+          if (p.startsWith("and(")) {
+            const partes = p.slice(4, -1).split(",").map(lerClausula);
+            return (l) => partes.every((f) => f(l));
+          }
+          const [col, ...resto] = p.replace(/"/g, "").split(".");
           if (resto[0] === "not") { const f = clausula(col!, resto[1]!, resto.slice(2).join(".")); return (l: Linha) => !f(l); }
           return clausula(col!, resto[0]!, resto.slice(1).join("."));
-        });
+        };
+        const fs = expr.split(/,(?![^(]*\))/).map(lerClausula);
         filtros.push((l) => fs.some((f) => f(l)));
         return q;
       },
@@ -125,6 +135,7 @@ const B = "bbbbbbbb-0000-4000-8000-000000000002";
 const U1 = "11111111-0000-4000-8000-000000000001";
 const U2 = "22222222-0000-4000-8000-000000000002";
 const UB = "33333333-0000-4000-8000-000000000003";
+const UR = "44444444-0000-4000-8000-000000000004"; // saiu da equipe (vínculo revogado)
 const NOMES: Record<string, string> = { [U1]: "Atendente A", [U2]: "Atendente B", [UB]: "Pessoa de fora" };
 const AGORA = new Date("2026-11-08T15:00:00Z"); // 12h em Brasília; próxima rodada 16h (19:00Z)
 const BASE = "https://crm.exemplo.test";
@@ -173,12 +184,14 @@ function cenario() {
     { organization_id: A, user_id: U1, role: "agent" },
     { organization_id: A, user_id: U2, role: "agent" },
     { organization_id: B, user_id: UB, role: "agent" },
+    { organization_id: A, user_id: UR, role: "agent", revoked_at: "2026-11-01T12:00:00Z" },
   );
   t.api_tokens!.push(
     { id: "tok-vinculada", organization_id: A, scopes: ["mcp:read", `pessoa:${U1}`] },
     { id: "tok-sem-vinculo", organization_id: A, scopes: ["mcp:read"] },
     { id: "tok-pessoa-de-fora", organization_id: A, scopes: ["mcp:read", `pessoa:${UB}`] },
     { id: "tok-dois-vinculos", organization_id: A, scopes: ["mcp:read", `pessoa:${U1}`, `pessoa:${U2}`] },
+    { id: "tok-revogada", organization_id: A, scopes: ["mcp:read", `pessoa:${UR}`] },
   );
   return { t, cuida, avaliar1, avaliar2, protegida, responder, teste, deFora, filaU1, filaU2, bolaComLead, filaB };
 }
@@ -228,6 +241,52 @@ describe("retomada", () => {
     const ids = (r.itens as Array<{ conversa_id: string }>).map((i) => i.conversa_id);
     expect(ids).toContain(c.responder.cid);
     expect(ids).not.toContain(c.avaliar1.cid);
+  });
+
+  it("promessa da Marina protege mesmo com uma mensagem do sistema depois (bloqueante 2 da revisão A1)", async () => {
+    const c = cenario();
+    const m = c.t.messages!.filter((x) => x.conversation_id === c.avaliar1.cid && x.direction === "outbound")[0]!;
+    m.body = "Vou verificar com a equipe e te retorno";
+    c.t.messages!.push({ ...m, id: id(9001), sent_via: "system", body: "Aviso automático", sent_at: "2026-11-07T19:00:00Z", created_at: "2026-11-07T19:00:00Z" });
+    const { sb } = bancoFalso(c.t);
+    const r = await consultarRetomada({ sb, org: A, agora: AGORA, base: BASE, grupo: "protegida", limite: 20 });
+    const item = (r.itens as Array<{ conversa_id: string; protecoes: string[] }>).find((i) => i.conversa_id === c.avaliar1.cid);
+    expect(item?.protecoes).toContain("promessa_de_retorno");
+  });
+
+  it("acompanhamento ativo na segunda página da leitura continua protegendo (bloqueante 3)", async () => {
+    const c = cenario();
+    const ativo = c.t.followup_enrollments!.pop()!;
+    for (let i = 0; i < 1500; i++) {
+      c.t.followup_enrollments!.push({ id: id(20000 + i), organization_id: A, contact_id: c.cuida.ct, status: "active", steps_taken: 0, updated_at: "2026-11-08T10:00:00Z" });
+    }
+    c.t.followup_enrollments!.push({ ...ativo, id: id(99999) }); // depois das 1500, na ordem do id
+    const { sb } = bancoFalso(c.t);
+    const r = await consultarRetomada({ sb, org: A, agora: AGORA, base: BASE, limite: 20 });
+    expect(r.resumo_por_grupo).toMatchObject({ protegida: 3, automatica_cuida: 0 });
+  });
+
+  it("fonte de proteção cortada pelo teto não deixa sair lista (bloqueante 3)", async () => {
+    const c = cenario();
+    for (let i = 0; i < 5001; i++) {
+      c.t.followup_enrollments!.push({ id: id(30000 + i), organization_id: A, contact_id: c.cuida.ct, status: "active", steps_taken: 0, updated_at: "2026-11-08T10:00:00Z" });
+    }
+    const { sb } = bancoFalso(c.t);
+    const r = await consultarRetomada({ sb, org: A, agora: AGORA, base: BASE, limite: 20 });
+    expect(r.itens).toEqual([]);
+    expect(r.cobertura.completa).toBe(false);
+    expect(r.fontes.find((f) => f.nome === "acompanhamentos")?.estado).toBe("falhou");
+    expect(r.limitacoes.join(" ")).toMatch(/acompanhamentos por inteiro/);
+  });
+
+  it("acompanhamento antigo e cancelado nem entra na leitura", async () => {
+    const c = cenario();
+    for (let i = 0; i < 3000; i++) {
+      c.t.followup_enrollments!.push({ id: id(40000 + i), organization_id: A, contact_id: c.avaliar1.ct, status: "cancelled", steps_taken: 3, updated_at: "2026-10-01T10:00:00Z" });
+    }
+    const { sb } = bancoFalso(c.t);
+    const r = await consultarRetomada({ sb, org: A, agora: AGORA, base: BASE, limite: 20 });
+    expect(r.resumo_por_grupo).toMatchObject({ para_avaliar: 2 });
   });
 
   it("cursor pagina sem repetir", async () => {
@@ -289,6 +348,7 @@ describe("fila", () => {
     expect(await pessoaDaChave(sb, A, "tok-pessoa-de-fora")).toBeNull();
     expect(await pessoaDaChave(sb, A, "tok-dois-vinculos")).toBeNull();
     expect(await pessoaDaChave(sb, B, "tok-vinculada")).toBeNull(); // chave da A lida como se fosse da B
+    expect(await pessoaDaChave(sb, A, "tok-revogada")).toBeNull(); // saiu da equipe: o vínculo deixa de valer
   });
 
   it("150 casos abertos não estouram o endereço da consulta", async () => {

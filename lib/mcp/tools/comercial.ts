@@ -99,6 +99,7 @@ export const crmComercialConsultar: McpToolDefinition<typeof shape> = {
               .select("user_id")
               .eq("organization_id", org)
               .eq("user_id", input.atendente)
+              .is("revoked_at", null)
               .maybeSingle();
             if (!membro) {
               return {

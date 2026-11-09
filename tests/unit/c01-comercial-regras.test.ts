@@ -111,6 +111,14 @@ describe("classificarRetomada — o grupo não sai do primeiro motivo", () => {
     expect(classificarRetomada(x.c, new Date(x.agora), x.modelo_24h).grupo).toBe("para_avaliar");
   });
 
+  it("promessa no último texto nosso protege, mesmo com mensagem do sistema depois (revisão A1)", () => {
+    const x = caso("ok");
+    const c = { ...x.c, sent_via: "system", texto: "Aviso automático", texto_marina: "Aviso automático", texto_ia: "Vou verificar com a equipe e te retorno" };
+    const r = classificarRetomada(c, new Date(x.agora), x.modelo_24h);
+    expect(r.grupo).toBe("protegida");
+    expect(r.protecoes).toContain("promessa_de_retorno");
+  });
+
   it("recusa do lead protege", () => {
     const x = caso("lead_pediu_saida");
     const r = classificarRetomada(x.c, new Date(x.agora), x.modelo_24h);
