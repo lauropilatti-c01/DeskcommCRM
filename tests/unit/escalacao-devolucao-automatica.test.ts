@@ -47,6 +47,7 @@ function conversa(sobrescreve: Partial<ConversaEmHandoff> = {}): ConversaEmHando
 const selecao = (prazo = 60) => ({
   prazoPorOrg: new Map([[ORG, prazo]]),
   sessoesComAgente: new Map([[ORG, new Set([SESSAO])]]),
+  conversasComCasoAberto: new Set<string>(),
   agoraMs: AGORA,
 });
 
@@ -151,6 +152,23 @@ describe("avaliarDevolucao — quem vence", () => {
     });
   });
 
+  it("C01: caso aberto esperando a equipe fica com a equipe, mesmo vencido", () => {
+    const c = conversa({ last_handoff_at: min(500) });
+    const sel = { ...selecao(60), conversasComCasoAberto: new Set([c.id]) };
+    expect(avaliarDevolucao(c, sel)).toEqual({ devolver: false, motivo: "caso_com_equipe" });
+    // controle: sem o caso, a mesma conversa vence
+    expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: true, minutos: 60 });
+  });
+
+  it("C01: passagem gravada como pedido de pessoa fica com a equipe", () => {
+    const c = conversa({ last_handoff_at: min(500), last_handoff_reason: "requested_human" });
+    expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: false, motivo: "pediu_pessoa" });
+    expect(avaliarDevolucao({ ...c, last_handoff_reason: "low_confidence" }, selecao(60))).toEqual({
+      devolver: true,
+      minutos: 60,
+    });
+  });
+
   it("sem relógio nenhum: não devolve às cegas", () => {
     const c = conversa({ last_handoff_at: null, status_changed_at: null });
     expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: false, motivo: "sem_relogio" });
@@ -170,6 +188,7 @@ describe("selecionarVencidas — o lote", () => {
         [ORG, new Set([SESSAO])],
         [OUTRA, new Set([OUTRA_SESSAO])],
       ]),
+      conversasComCasoAberto: new Set<string>(),
       agoraMs: AGORA,
     };
     const lote = [

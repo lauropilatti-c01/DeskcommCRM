@@ -38,13 +38,17 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import {
+  CASOS_QUE_SEGURAM,
   lerPrazoDeDevolucaoMinutos,
   selecionarVencidas,
   type ConversaEmHandoff,
 } from "@/lib/escalacao/devolucao-automatica";
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
+import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
+import { detectHumanHandoffRequest } from "@/lib/agent-engine/agent/human-handoff";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { buscaEmLotes } from "@/lib/supabase/em-lotes";
 import { autorizaCron } from "@/lib/auth/cron-auth";
 
 export const dynamic = "force-dynamic";
@@ -101,32 +105,108 @@ async function sessoesComAgente(
 
   const { data: agentes, error: erroAgentes } = await admin
     .from("ai_agents")
-    .select("organization_id, published_version_id, ai_agent_versions!ai_agents_published_version_id_fkey(channel_session_id, status)")
+    .select("id, organization_id, published_version_id, ai_agent_versions!ai_agents_published_version_id_fkey(channel_session_id, status)")
     .in("organization_id", orgIds)
     .is("archived_at", null)
+    // C01: pausado ou assistido não responde sozinho — devolver seria "para ninguém".
+    .is("paused_at", null)
+    .eq("operation_mode", "automatic")
     .not("published_version_id", "is", null);
   if (erroAgentes) throw new Error(`ai_agents: ${erroAgentes.message}`);
   type Versao = { channel_session_id: string | null; status: string };
+  const aptos = new Set<string>();
   // O embed por FK many-to-one volta como OBJETO em runtime, mas os tipos
   // gerados o declaram como lista — o dispatcher normaliza do mesmo jeito.
   for (const a of (agentes ?? []) as unknown as Array<{
+    id: string;
     organization_id: string;
     ai_agent_versions: Versao | Versao[] | null;
   }>) {
     const v = Array.isArray(a.ai_agent_versions) ? (a.ai_agent_versions[0] ?? null) : a.ai_agent_versions;
-    if (v && v.status === "published") add(a.organization_id, v.channel_session_id);
+    if (v && v.status === "published") {
+      add(a.organization_id, v.channel_session_id);
+      aptos.add(a.id);
+    }
   }
 
   const { data: roteadores, error: erroRoteadores } = await admin
     .from("ai_routers")
-    .select("organization_id, channel_session_id")
+    .select("organization_id, channel_session_id, fallback_agent_id, ai_router_members(agent_id)")
     .in("organization_id", orgIds)
     .eq("is_active", true);
   if (erroRoteadores) throw new Error(`ai_routers: ${erroRoteadores.message}`);
-  for (const r of (roteadores ?? []) as Array<{ organization_id: string; channel_session_id: string | null }>) {
-    add(r.organization_id, r.channel_session_id);
+  for (const r of (roteadores ?? []) as Array<{
+    organization_id: string;
+    channel_session_id: string | null;
+    fallback_agent_id: string | null;
+    ai_router_members: Array<{ agent_id: string }> | null;
+  }>) {
+    // C01: roteador ativo sem destino apto (automático, sem pausa, publicado) é "ninguém".
+    const destinos = [r.fallback_agent_id, ...(r.ai_router_members ?? []).map((m) => m.agent_id)];
+    if (destinos.some((id) => id !== null && aptos.has(id))) add(r.organization_id, r.channel_session_id);
   }
   return out;
+}
+
+const DIA_MS = 24 * 60 * 60 * 1000;
+
+/** (C01) A troca automática é uma transação `pg`; sem a URL do banco, a retomada recusa sem escrever. */
+function conexaoDireta() {
+  try {
+    return getRequestPool();
+  } catch {
+    return undefined;
+  }
+}
+/** Mensagens do lead lidas por conversa; acima disso a cobertura é incompleta e a conversa fica. */
+const MENSAGENS_LIDAS = 50;
+
+/**
+ * (C01) As proteções relidas por conversa logo antes da devolução: caso aberto,
+ * agente apto na sessão e pedido de pessoa por texto do lead desde o começo do
+ * atendimento humano (ou nas últimas 24 h, o que for antes). A seleção leu casos e
+ * agentes antes do laço, e o lote leva segundos.
+ * shortcut: entre esta releitura e o UPDATE de `retomada.ts` sobram milissegundos
+ * sem trava; fechar de vez pede a condição no próprio UPDATE, no banco.
+ */
+async function motivoParaSegurar(
+  admin: SupabaseClient,
+  c: ConversaEmHandoff,
+  agora: Date,
+): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pediu_pessoa" | "mensagens_demais" | null> {
+  const { data: casos, error: erroCasos } = await admin
+    .from("agent_cases")
+    .select("id")
+    .eq("organization_id", c.organization_id)
+    .eq("conversation_id", c.id)
+    .in("status", [...CASOS_QUE_SEGURAM])
+    .limit(1);
+  if (erroCasos) throw new Error(`agent_cases: ${erroCasos.message}`);
+  if ((casos ?? []).length > 0) return "caso_com_equipe";
+
+  const sessoes = (await sessoesComAgente(admin, [c.organization_id])).get(c.organization_id);
+  if (!c.channel_session_id || !sessoes?.has(c.channel_session_id)) return "sessao_sem_agente";
+
+  const inicios = [c.last_handoff_at, c.assigned_at, new Date(agora.getTime() - DIA_MS).toISOString()]
+    .filter((t): t is string => t !== null)
+    .map((t) => new Date(t).getTime())
+    .filter(Number.isFinite);
+  const { data: mensagens, error: erroMensagens } = await admin
+    .from("messages")
+    .select("body")
+    .eq("organization_id", c.organization_id)
+    .eq("conversation_id", c.id)
+    .eq("direction", "inbound")
+    .gte("sent_at", new Date(Math.min(...inicios)).toISOString())
+    .order("sent_at", { ascending: false })
+    .limit(MENSAGENS_LIDAS + 1);
+  if (erroMensagens) throw new Error(`messages: ${erroMensagens.message}`);
+  // Mais que o lido: o pedido pode estar na que ficou de fora. Fica com a equipe.
+  if ((mensagens ?? []).length > MENSAGENS_LIDAS) return "mensagens_demais";
+  const pediu = ((mensagens ?? []) as Array<{ body: string | null }>).some((m) =>
+    detectHumanHandoffRequest(m.body ?? ""),
+  );
+  return pediu ? "pediu_pessoa" : null;
 }
 
 export async function devolverHandoffsVencidos(
@@ -141,7 +221,7 @@ export async function devolverHandoffsVencidos(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at",
+      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, last_handoff_reason, assigned_to_user_name",
     )
     .in("organization_id", orgIds)
     .in("status", ["open", "pending", "claimed", "ai_handling"])
@@ -153,18 +233,80 @@ export async function devolverHandoffsVencidos(
   if (error) throw new Error(`conversations: ${error.message}`);
   const conversas = (data ?? []) as ConversaEmHandoff[];
 
+  // C01: caso aberto esperando a equipe fica com a equipe. Leitura que falha
+  // derruba a rodada (500, nada devolvido): sem saber quem tem caso, não se devolve.
+  const { data: casos, error: erroCasos } = await buscaEmLotes<{ conversation_id: string }>(
+    conversas.map((c) => c.id),
+    (lote) =>
+      admin
+        .from("agent_cases")
+        .select("conversation_id")
+        .in("organization_id", orgIds) // índice agent_cases_conv_idx começa pela organização
+        .in("conversation_id", lote)
+        .in("status", [...CASOS_QUE_SEGURAM]),
+  );
+  if (erroCasos) throw new Error(`agent_cases: ${erroCasos.message}`);
+
   const vencidas = selecionarVencidas(conversas, {
     prazoPorOrg,
     sessoesComAgente: await sessoesComAgente(admin, orgIds),
+    conversasComCasoAberto: new Set(casos.map((k) => k.conversation_id)),
     agoraMs: agora.getTime(),
   });
 
   let devolvidas = 0;
   let falhas = 0;
   for (const { conversa, minutos } of vencidas) {
+    let segurar: Awaited<ReturnType<typeof motivoParaSegurar>>;
+    try {
+      segurar = await motivoParaSegurar(admin, conversa, agora);
+    } catch (err) {
+      // Sem reler as proteções, não se devolve: conta como falha e segue o lote.
+      falhas++;
+      logger.error("[handoff-devolucao] releitura das proteções falhou", {
+        conversation_id: conversa.id,
+        organization_id: conversa.organization_id,
+        error: err instanceof Error ? err.message : String(err),
+        requestId,
+      });
+      continue;
+    }
+    if (segurar !== null) {
+      logger.info("[handoff-devolucao] fica com a equipe", {
+        conversation_id: conversa.id,
+        organization_id: conversa.organization_id,
+        motivo: segurar,
+        requestId,
+      });
+      continue;
+    }
     const r = await devolverAtendimentoAoAgente(
-      { supabase: admin, organizationId: conversa.organization_id, actor: ATOR_DO_CRON, requestId },
-      { conversationId: conversa.id, origem: { automatica: { minutos } } },
+      {
+        supabase: admin,
+        organizationId: conversa.organization_id,
+        actor: ATOR_DO_CRON,
+        requestId,
+        pool: conexaoDireta(),
+      },
+      {
+        conversationId: conversa.id,
+        origem: {
+          automatica: {
+            minutos,
+            visto: {
+              status: conversa.status,
+              assignee_kind: conversa.assignee_kind,
+              assigned_to_user_id: conversa.assigned_to_user_id,
+              assigned_to_user_name: conversa.assigned_to_user_name ?? null,
+              assigned_at: conversa.assigned_at,
+              bot_silenced_until: conversa.bot_silenced_until,
+              last_handoff_at: conversa.last_handoff_at,
+              last_handoff_reason: conversa.last_handoff_reason ?? null,
+              last_outbound_at: conversa.last_outbound_at,
+            },
+          },
+        },
+      },
     );
     if (r.ok) {
       devolvidas++;

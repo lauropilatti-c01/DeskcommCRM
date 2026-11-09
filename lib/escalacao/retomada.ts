@@ -52,6 +52,7 @@
  * `handoff-devolucao` (chama esta MESMA função com `origem.automatica`).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type pg from "pg";
 
 import type { Actor } from "@/lib/api/handlers/types";
 import { audit } from "@/lib/audit";
@@ -61,6 +62,7 @@ import { logger } from "@/lib/logger";
 import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 
 import { lerContinuidadeHumana, type ContinuidadeHumana } from "./continuidade";
+import { transferirSeNadaMudou, type EstadoVisto } from "./troca-automatica";
 
 export interface RetomadaDeps {
   /** Admin client (service role) OU client do request — os dois filtram org aqui. */
@@ -69,6 +71,8 @@ export interface RetomadaDeps {
   actor: Actor;
   requestId: string;
   apiTokenId?: string | null;
+  /** (C01) Conexão direta: obrigatória na devolução automática, que troca numa transação só. */
+  pool?: pg.Pool;
 }
 
 export type RetomadaFalha =
@@ -99,7 +103,8 @@ export type RetomadaFalha =
  * isso, senão a linha do tempo mostra "devolvido ao agente" sem ninguém ter
  * devolvido, e quem lê procura o colega que clicou.
  */
-export type OrigemDaRetomada = { automatica: { minutos: number } };
+export type { EstadoVisto };
+export type OrigemDaRetomada = { automatica: { minutos: number; visto: EstadoVisto } };
 
 export type RetomadaResultado =
   | {
@@ -143,6 +148,15 @@ export async function devolverAtendimentoAoAgente(
   if (convErr) return { ok: false, erro: "conversation_not_found", detalhe: convErr.message };
   if (!convData) return { ok: false, erro: "conversation_not_found" };
   const conv = convData as unknown as ConversaRow;
+  // (C01) Automática sem o estado visto ou sem a conexão direta (a troca é uma transação
+  // `pg`) não tem como provar que ninguém agiu: nada é escrito.
+  if (input.origem && (!input.origem.automatica.visto || !deps.pool)) {
+    return {
+      ok: false,
+      erro: "assignment_conflict",
+      detalhe: "devolução automática sem o estado visto ou sem conexão direta",
+    };
+  }
 
   // (0) A TRAVA PERMANENTE (issue 2379) — ANTES de ler continuidade e, sobretudo,
   // antes de escrever qualquer coisa. `contacts.ai_opt_out` diz que este contato
@@ -203,6 +217,24 @@ export async function devolverAtendimentoAoAgente(
     input.conversationId,
   );
 
+  const proximoStatus = STATUS_REATIVAVEIS.has(conv.status ?? "")
+    ? "ai_handling"
+    : (conv.status ?? "open");
+
+  if (input.origem) {
+    const falha = await transferirSeNadaMudou(
+      deps.pool as pg.Pool, // conferida no começo, antes de qualquer escrita
+      deps.organizationId,
+      input.conversationId,
+      conv.contact_id,
+      input.origem.automatica.visto,
+      proximoStatus,
+    );
+    if (falha) {
+      await restaurarTrava(deps, conv.contact_id, travaEstavaLigada);
+      return falha;
+    }
+  } else {
   // (1) Solta o dono humano pela regra que já existe (UPDATE + evento de
   // atribuição na MESMA transação). `p_enforce_expected: false` porque soltar é
   // idempotente por natureza: se outro release ganhou a corrida, o estado final
@@ -226,9 +258,6 @@ export async function devolverAtendimentoAoAgente(
   // null` (CHECK conversations_assignee_kind_coherence) — o filtro `.is(...)` é o
   // guarda otimista: se alguém assumiu entre o release e aqui, 0 linhas e a gente
   // reporta o conflito em vez de estourar a constraint.
-  const proximoStatus = STATUS_REATIVAVEIS.has(conv.status ?? "")
-    ? "ai_handling"
-    : (conv.status ?? "open");
   const { data: atualizada, error: updErr } = await supabase
     .from("conversations")
     .update({
@@ -249,6 +278,7 @@ export async function devolverAtendimentoAoAgente(
     return updErr
       ? { ok: false, erro: "assignment_conflict", detalhe: updErr.message }
       : { ok: false, erro: "assignment_conflict" };
+  }
   }
 
   // (3b) ELEGIBILIDADE: devolver o atendimento à IA é uma decisão humana

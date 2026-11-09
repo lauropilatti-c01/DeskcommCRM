@@ -22,6 +22,7 @@ const ORG = "22222222-2222-4222-8222-222222222222";
 const SESSAO = "33333333-3333-4333-8333-333333333333";
 const VENCIDA = "44444444-4444-4444-8444-444444444444";
 const RECENTE = "55555555-5555-4555-8555-555555555555";
+const AGENTE = "66666666-6666-4666-8666-666666666666";
 
 const min = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 
@@ -35,8 +36,14 @@ interface Banco {
   conversations: Array<Record<string, unknown>>;
   ai_agents: Array<Record<string, unknown>>;
   ai_routers: Array<Record<string, unknown>>;
+  agent_cases: Array<Record<string, unknown>>;
+  messages: Array<Record<string, unknown>>;
 }
 let banco: Banco;
+/** Chamado na releitura do caso por conversa (logo antes da devolução): muda o banco no meio do lote. */
+let aoReler: (() => void) | null;
+/** Tabela cuja leitura o dublê faz falhar (prova de que a rodada não devolve às cegas). */
+let tabelaComErro: string | null;
 
 /** Um filtro que o código de produção pediu ao PostgREST, como ele o pediu. */
 interface Filtro {
@@ -135,18 +142,32 @@ vi.mock("@/lib/supabase/admin", () => ({
       // sob prova. Nas demais tabelas o filtro fino continua sendo no-op de
       // propósito: lá quem escolhe é a regra pura (`selecionarVencidas`), e é ela
       // que os casos de cima vigiam.
-      const resolver = () =>
-        Promise.resolve({
-          data:
-            tabela === "organizations"
-              ? aplicar(filtros, banco.organizations)
-              : tabela === "conversations"
-                ? // Aplica os filtros modelados (org, status, is_group); o `.or`
-                  // segue no-op — quem corta a faixa é `selecionarVencidas`.
-                  aplicar(filtros, banco.conversations)
-                : banco[tabela],
-          error: null,
-        });
+      const resolver = (limite = Infinity) => {
+        if (
+          tabela === "agent_cases" &&
+          filtros.some((f) => f.metodo === "eq" && f.args[0] === "conversation_id")
+        ) {
+          aoReler?.();
+        }
+        return Promise.resolve(
+          tabela === tabelaComErro
+            ? { data: null, error: { message: "fetch failed" } }
+            : {
+                data:
+                  tabela === "organizations"
+                    ? aplicar(filtros, banco.organizations)
+                    : tabela === "conversations"
+                      ? // Aplica os filtros modelados (org, status, is_group); o `.or`
+                        // segue no-op — quem corta a faixa é `selecionarVencidas`.
+                        aplicar(filtros, banco.conversations)
+                      : tabela === "ai_agents" || tabela === "agent_cases" || tabela === "messages"
+                        ? // C01: pausa/modo do agente, estado do caso e mensagens da conversa são filtros do banco.
+                          aplicar(filtros, banco[tabela]).slice(0, limite)
+                        : banco[tabela],
+                error: null,
+              },
+        );
+      };
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const chain: any = {
         select: () => chain,
@@ -155,7 +176,10 @@ vi.mock("@/lib/supabase/admin", () => ({
         is: registrar("is"),
         eq: registrar("eq"),
         or: () => chain,
-        limit: () => resolver(),
+        // `gte` e `order` não cortam nem reordenam neste dublê (cada caso tem uma vencida só).
+        gte: () => chain,
+        order: () => chain,
+        limit: (n: number) => resolver(n),
         then: (res: (v: unknown) => unknown) => resolver().then(res),
       };
       return chain;
@@ -197,18 +221,25 @@ beforeEach(() => {
   erroDeLog.mockReset();
   acessosAoBanco = 0;
   filtrosPorTabela = {};
+  tabelaComErro = null;
+  aoReler = null;
   devolver.mockResolvedValue({ ok: true, conversationId: VENCIDA, jaEstavaComOAgente: false });
   banco = {
     organizations: [{ id: ORG, settings: { routing: { handoff_return_after_minutes: 60 } } }],
     conversations: [conversa(VENCIDA, 61), conversa(RECENTE, 20)],
     ai_agents: [
       {
+        id: AGENTE,
         organization_id: ORG,
         published_version_id: "v",
+        operation_mode: "automatic",
+        // sem `paused_at`: coluna ausente é SQL NULL neste dublê (`null` seria o null do JSON)
         ai_agent_versions: { channel_session_id: SESSAO, status: "published" },
       },
     ],
     ai_routers: [],
+    agent_cases: [],
+    messages: [],
   };
 });
 
@@ -230,7 +261,26 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     const [deps, input] = devolver.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
     expect(deps.organizationId).toBe(ORG);
     expect(deps.actor).toEqual({ type: "webhook_source", id: "cron:handoff-devolucao" });
-    expect(input).toEqual({ conversationId: VENCIDA, origem: { automatica: { minutos: 60 } } });
+    expect(input).toEqual({
+      conversationId: VENCIDA,
+      origem: {
+        automatica: {
+          minutos: 60,
+          // C01: o estado visto vai junto — a troca só acontece se ele ainda vale.
+          visto: {
+            status: "pending",
+            assignee_kind: "user",
+            assigned_to_user_id: null,
+            assigned_to_user_name: null,
+            assigned_at: null,
+            bot_silenced_until: "infinity",
+            last_handoff_at: (banco.conversations[0] as { last_handoff_at: string }).last_handoff_at,
+            last_handoff_reason: null,
+            last_outbound_at: null,
+          },
+        },
+      },
+    });
 
     expect(auditar).toHaveBeenCalledTimes(1);
     expect(auditar.mock.calls[0]?.[0]).toMatchObject({
@@ -270,6 +320,141 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
   it("sessão sem agente publicado nem roteador: a vencida fica com a pessoa", async () => {
     banco.ai_agents = [];
     await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01: vencida com caso esperando a equipe NÃO volta; caso resolvido não segura", async () => {
+    banco.agent_cases = [{ organization_id: ORG, conversation_id: VENCIDA, status: "awaiting_human" }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+
+    devolver.mockClear();
+    banco.agent_cases = [
+      { organization_id: ORG, conversation_id: VENCIDA, status: "resolved" },
+      { organization_id: ORG, conversation_id: VENCIDA, status: "cancelled" },
+    ];
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01: caso escalado também segura", async () => {
+    banco.agent_cases = [{ organization_id: ORG, conversation_id: VENCIDA, status: "escalated" }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01: caso esperando o lead também segura (só vira 'esperando a equipe', nunca sai do aberto)", async () => {
+    banco.agent_cases = [{ organization_id: ORG, conversation_id: VENCIDA, status: "awaiting_lead" }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01: agente pausado ou assistido não recebe a conversa", async () => {
+    banco.ai_agents = [{ ...banco.ai_agents[0], paused_at: min(10) }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+
+    const { paused_at: _pausa, ...semPausa } = banco.ai_agents[0] as Record<string, unknown>;
+    banco.ai_agents = [{ ...semPausa, operation_mode: "assisted" }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  const doLead = (body: string) => ({ organization_id: ORG, conversation_id: VENCIDA, direction: "inbound", body });
+
+  it("C01 achado 1: o lead pediu uma pessoa por texto durante o atendimento humano — fica", async () => {
+    banco.messages = [doLead("oi, quero falar com uma pessoa por favor")];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 bloqueante 1: 51 mensagens com o pedido na 51ª — cobertura incompleta, fica", async () => {
+    banco.messages = [
+      ...Array.from({ length: 50 }, (_, i) => doLead(`mensagem ${i}`)),
+      doLead("quero falar com uma pessoa"),
+    ];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 bloqueante 1: 50 mensagens sem pedido — lido tudo, volta", async () => {
+    banco.messages = Array.from({ length: 50 }, (_, i) => doLead(`mensagem ${i}`));
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01 achado 1: negação não é pedido — 'não quero falar com atendente' volta", async () => {
+    banco.messages = [doLead("não quero falar com atendente, pode seguir por aqui")];
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01 achado 1: passagem gravada como pedido de pessoa (requested_human) — fica", async () => {
+    banco.conversations = [{ ...conversa(VENCIDA, 61), last_handoff_reason: "requested_human" }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 achado 2: roteador ativo cujos destinos estão pausados não é destino — fica", async () => {
+    banco.ai_agents = [{ ...banco.ai_agents[0], paused_at: min(10) }];
+    banco.ai_routers = [
+      {
+        organization_id: ORG,
+        channel_session_id: SESSAO,
+        is_active: true,
+        fallback_agent_id: AGENTE,
+        ai_router_members: [{ agent_id: AGENTE }],
+      },
+    ];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 achado 2: roteador com um membro apto (fora da sessão) conta — volta", async () => {
+    banco.ai_agents = [
+      { ...banco.ai_agents[0], ai_agent_versions: { channel_session_id: null, status: "published" } },
+    ];
+    banco.ai_routers = [
+      {
+        organization_id: ORG,
+        channel_session_id: SESSAO,
+        is_active: true,
+        fallback_agent_id: null,
+        ai_router_members: [{ agent_id: AGENTE }],
+      },
+    ];
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01 achado 3: caso aberto entre a seleção e a devolução — fica", async () => {
+    aoReler = () => {
+      banco.agent_cases = [{ organization_id: ORG, conversation_id: VENCIDA, status: "awaiting_human" }];
+    };
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 achado 3: agente pausado entre a seleção e a devolução — fica", async () => {
+    aoReler = () => {
+      banco.ai_agents = [{ ...banco.ai_agents[0], paused_at: min(0) }];
+    };
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 achado 3: releitura que falha não devolve — conta falha e audita", async () => {
+    tabelaComErro = "messages";
+    const corpo = (await (await chamar()).json()) as { data: Record<string, number> };
+    expect(devolver).not.toHaveBeenCalled();
+    expect(corpo.data).toMatchObject({ devolvidas: 0, falhas: 1 });
+    expect(auditar).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01: leitura dos casos que falha derruba a rodada — 500 e nada devolvido", async () => {
+    tabelaComErro = "agent_cases";
+    const res = await chamar();
+    expect(res.status).toBe(500);
     expect(devolver).not.toHaveBeenCalled();
   });
 
