@@ -40,6 +40,16 @@
  *   `atendimento-manual.ts`): tem prazo próprio e vence sozinha. Aqui só entra
  *   quem está com humano de forma durável: `'infinity'`, `assignee_kind='user'`
  *   ou `assigned_to_user_id` preenchido.
+ * - **Caso aberto esperando a equipe** (C01, 09/11/2026): `agent_cases` em
+ *   `awaiting_human` ou `escalated` na conversa. A IA abriu o caso porque não
+ *   podia responder (dinheiro, exceção, pedido de pessoa); devolver traria de
+ *   volta, no tick seguinte, a mesma pergunta que ela não sabe responder, e a
+ *   devolução reenfileira a última mensagem pendente do lead. O caso continua
+ *   na fila humana até alguém resolvê-lo ou fechá-lo.
+ * - **Agente pausado ou assistido** (C01, 09/11/2026): o cron só devolve para
+ *   agente `automatic` sem `paused_at`, o mesmo critério do runtime da C01
+ *   (`c01-continuacao-runtime.ts`). Devolver para quem não responde é o mesmo
+ *   "devolver para ninguém" da sessão sem agente.
  */
 
 /** Piso e teto do prazo, em minutos. Abaixo de 5 a IA volta no meio da digitação. */
@@ -113,6 +123,8 @@ export interface Selecao {
   prazoPorOrg: ReadonlyMap<string, number>;
   /** `organization_id` → sessões com agente publicado (ou roteador ativo). */
   sessoesComAgente: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Conversas com caso `awaiting_human`/`escalated`: ficam com a equipe. */
+  conversasComCasoAberto: ReadonlySet<string>;
   agoraMs: number;
 }
 
@@ -120,6 +132,7 @@ export type MotivoDeNaoDevolver =
   | "sem_prazo"
   | "nao_esta_com_humano"
   | "status_nao_devolvivel"
+  | "caso_com_equipe"
   | "sessao_sem_agente"
   | "sem_relogio"
   | "dentro_do_prazo";
@@ -134,6 +147,7 @@ export function avaliarDevolucao(
   if (!STATUS_DEVOLVIVEIS.has(c.status ?? "")) {
     return { devolver: false, motivo: "status_nao_devolvivel" };
   }
+  if (sel.conversasComCasoAberto.has(c.id)) return { devolver: false, motivo: "caso_com_equipe" };
   const sessoes = sel.sessoesComAgente.get(c.organization_id);
   if (!c.channel_session_id || !sessoes?.has(c.channel_session_id)) {
     return { devolver: false, motivo: "sessao_sem_agente" };

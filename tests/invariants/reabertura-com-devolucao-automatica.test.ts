@@ -111,6 +111,7 @@ async function estado(conversation: string) {
   const sel = (agoraMs: number) => ({
     prazoPorOrg: new Map([[GOV_ORG, prazo!]]),
     sessoesComAgente: new Map([[GOV_ORG, new Set([GOV_SESSION])]]),
+    conversasComCasoAberto: new Set<string>(),
     agoraMs,
   });
   return { conversa, agoraMs: new Date(r.agora).getTime(), sel };

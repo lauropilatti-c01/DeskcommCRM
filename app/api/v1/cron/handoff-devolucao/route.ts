@@ -45,6 +45,7 @@ import {
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { buscaEmLotes } from "@/lib/supabase/em-lotes";
 import { autorizaCron } from "@/lib/auth/cron-auth";
 
 export const dynamic = "force-dynamic";
@@ -104,6 +105,9 @@ async function sessoesComAgente(
     .select("organization_id, published_version_id, ai_agent_versions!ai_agents_published_version_id_fkey(channel_session_id, status)")
     .in("organization_id", orgIds)
     .is("archived_at", null)
+    // C01: pausado ou assistido não responde sozinho — devolver seria "para ninguém".
+    .is("paused_at", null)
+    .eq("operation_mode", "automatic")
     .not("published_version_id", "is", null);
   if (erroAgentes) throw new Error(`ai_agents: ${erroAgentes.message}`);
   type Versao = { channel_session_id: string | null; status: string };
@@ -153,9 +157,24 @@ export async function devolverHandoffsVencidos(
   if (error) throw new Error(`conversations: ${error.message}`);
   const conversas = (data ?? []) as ConversaEmHandoff[];
 
+  // C01: caso aberto esperando a equipe fica com a equipe. Leitura que falha
+  // derruba a rodada (500, nada devolvido): sem saber quem tem caso, não se devolve.
+  const { data: casos, error: erroCasos } = await buscaEmLotes<{ conversation_id: string }>(
+    conversas.map((c) => c.id),
+    (lote) =>
+      admin
+        .from("agent_cases")
+        .select("conversation_id")
+        .in("organization_id", orgIds) // índice agent_cases_conv_idx começa pela organização
+        .in("conversation_id", lote)
+        .in("status", ["awaiting_human", "escalated"]),
+  );
+  if (erroCasos) throw new Error(`agent_cases: ${erroCasos.message}`);
+
   const vencidas = selecionarVencidas(conversas, {
     prazoPorOrg,
     sessoesComAgente: await sessoesComAgente(admin, orgIds),
+    conversasComCasoAberto: new Set(casos.map((k) => k.conversation_id)),
     agoraMs: agora.getTime(),
   });
 
