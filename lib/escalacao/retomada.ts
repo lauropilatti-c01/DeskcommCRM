@@ -130,7 +130,7 @@ interface ConversaRow {
 }
 
 /** Janela de 24 h do WhatsApp com folga: mensagem do lead mais velha que isto não pede turno. */
-const IDADE_MAXIMA_DA_PENDENTE_MS = 23 * 60 * 60 * 1000;
+export const IDADE_MAXIMA_DA_PENDENTE_MS = 23 * 60 * 60 * 1000;
 
 export async function devolverAtendimentoAoAgente(
   deps: RetomadaDeps,

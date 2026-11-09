@@ -123,7 +123,11 @@ vi.mock("@/lib/audit", () => ({ audit: (...a: unknown[]) => auditar(...a) }));
 vi.mock("@/lib/logger", () => ({
   logger: { error: (...a: unknown[]) => erroDeLog(...a), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
-vi.mock("@/lib/escalacao/retomada", () => ({
+vi.mock("@/lib/escalacao/retomada", async () => ({
+  // C01: a idade é a de verdade, para o teste seguir a regra da retomada se ela mudar.
+  IDADE_MAXIMA_DA_PENDENTE_MS: (
+    await vi.importActual<typeof import("@/lib/escalacao/retomada")>("@/lib/escalacao/retomada")
+  ).IDADE_MAXIMA_DA_PENDENTE_MS,
   devolverAtendimentoAoAgente: (...a: unknown[]) => devolver(...a),
 }));
 vi.mock("@/lib/supabase/admin", () => ({
@@ -178,6 +182,7 @@ vi.mock("@/lib/supabase/admin", () => ({
         or: () => chain,
         // `gte` e `order` não cortam nem reordenam neste dublê (cada caso tem uma vencida só).
         gte: () => chain,
+        gt: () => chain,
         order: () => chain,
         limit: (n: number) => resolver(n),
         then: (res: (v: unknown) => unknown) => resolver().then(res),
@@ -371,6 +376,45 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
   });
 
   const doLead = (body: string) => ({ organization_id: ORG, conversation_id: VENCIDA, direction: "inbound", body });
+
+  const ha = (horas: number) => new Date(Date.now() - horas * 3_600_000).toISOString();
+  const doLeadEm = (horas: number, type = "text") => ({
+    organization_id: ORG, conversation_id: VENCIDA, direction: "inbound", type, body: "oi", sent_at: ha(horas), created_at: ha(horas),
+  });
+  const daEquipeEm = (horas: number) => ({
+    organization_id: ORG, conversation_id: VENCIDA, direction: "outbound", type: "text", body: "ok", sent_at: ha(horas), created_at: ha(horas),
+  });
+
+  it("C01 (09/11): lead sem resposta há mais de 23 h — fica com a equipe (o agente não responderia e ela sumiria da fila)", async () => {
+    banco.messages = [doLeadEm(30)];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
+  it("C01 (09/11): mensagem velha já respondida depois — volta", async () => {
+    banco.messages = [doLeadEm(30), daEquipeEm(29)];
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01 (09/11): mensagem sem resposta dentro das 23 h — volta (a devolução pede o turno)", async () => {
+    banco.messages = [doLeadEm(2)];
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01 (09/11): reação velha não é mensagem pendente — volta", async () => {
+    banco.messages = [doLeadEm(30, "reaction")];
+    await chamar();
+    expect(devolver).toHaveBeenCalledTimes(1);
+  });
+
+  it("C01 (09/11): leitura da resposta que falha não devolve", async () => {
+    banco.messages = [doLeadEm(30)];
+    tabelaComErro = "messages";
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
 
   it("C01 achado 1: o lead pediu uma pessoa por texto durante o atendimento humano — fica", async () => {
     banco.messages = [doLead("oi, quero falar com uma pessoa por favor")];

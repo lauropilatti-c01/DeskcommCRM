@@ -13,4 +13,6 @@ fica com a equipe. Se a leitura dos casos falhar, nada é devolvido.
 Se alguém da equipe assumir, transferir ou responder a conversa no instante
 da devolução, ela continua com essa pessoa.
 Organização parada (suspensa ou arquivada) não tem conversa devolvida.
+Conversa com mensagem do lead sem resposta há mais de 23 horas fica com a
+equipe: o agente não responderia a ela e a conversa sairia da fila.
 Organizações sem o prazo ligado não percebem diferença.
