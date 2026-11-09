@@ -166,8 +166,8 @@ const MENSAGENS_LIDAS = 50;
 
 /**
  * (C01) As proteções relidas por conversa logo antes da devolução: caso aberto,
- * agente apto na sessão, mensagem do lead sem resposta velha demais para o agente
- * responder e pedido de pessoa por texto do lead desde o começo do
+ * agente apto na sessão, mensagem do lead sem resposta para a qual a devolução não
+ * pediria turno (velha demais, ou seguida de reação ou sistema) e pedido de pessoa por texto do lead desde o começo do
  * atendimento humano (ou nas últimas 24 h, o que for antes). A seleção leu casos e
  * agentes antes do laço, e o lote leva segundos.
  * shortcut: entre esta releitura e o UPDATE de `retomada.ts` sobram milissegundos
@@ -177,7 +177,7 @@ async function motivoParaSegurar(
   admin: SupabaseClient,
   c: ConversaEmHandoff,
   agora: Date,
-): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pendente_velha" | "pediu_pessoa" | "mensagens_demais" | null> {
+): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pendente_velha" | "pendente_sem_turno" | "pediu_pessoa" | "mensagens_demais" | null> {
   const { data: casos, error: erroCasos } = await admin
     .from("agent_cases")
     .select("id")
@@ -191,37 +191,45 @@ async function motivoParaSegurar(
   const sessoes = (await sessoesComAgente(admin, [c.organization_id])).get(c.organization_id);
   if (!c.channel_session_id || !sessoes?.has(c.channel_session_id)) return "sessao_sem_agente";
 
-  // C01 (09/11, Lauro): a devolução só pede turno para a mensagem pendente de até
-  // IDADE_MAXIMA_DA_PENDENTE_MS (retomada.ts). Mais velha, a conversa voltaria ao agente
-  // sem resposta e sumiria da fila da equipe: fica com a pessoa. Mesma leitura da retomada.
-  const { data: ultimas, error: erroUltima } = await admin
-    .from("messages")
-    .select("id, type, sent_at, created_at")
-    .eq("organization_id", c.organization_id)
-    .eq("conversation_id", c.id)
-    .eq("direction", "inbound")
-    .order("sent_at", { ascending: false })
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false })
-    .limit(1);
-  if (erroUltima) throw new Error(`messages: ${erroUltima.message}`);
-  const ultima = (ultimas ?? [])[0] as { type: string; sent_at: string | null; created_at: string } | undefined;
-  if (
-    ultima &&
-    ultima.type !== "reaction" &&
-    ultima.type !== "system" &&
-    agora.getTime() - Date.parse(ultima.sent_at ?? ultima.created_at) > IDADE_MAXIMA_DA_PENDENTE_MS
-  ) {
-    const { data: respostas, error: erroResposta } = await admin
+  // C01 (09/11, Lauro): a devolução só pede turno para a última mensagem do lead, e nem
+  // sempre (retomada.ts): não pede quando ela é reação ou sistema, nem quando passou de
+  // IDADE_MAXIMA_DA_PENDENTE_MS. Se a última mensagem que pede resposta está sem resposta
+  // nesses casos, a conversa voltaria ao agente calada e sumiria da fila da equipe: fica.
+  const ultimaDoLead = async (substantiva: boolean) => {
+    let q = admin
       .from("messages")
-      .select("id")
+      .select("id, type, sent_at, created_at")
       .eq("organization_id", c.organization_id)
       .eq("conversation_id", c.id)
-      .eq("direction", "outbound")
-      .gt("created_at", ultima.created_at)
+      .eq("direction", "inbound");
+    if (substantiva) q = q.not("type", "in", "(reaction,system)");
+    const { data, error } = await q
+      .order("sent_at", { ascending: false })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
       .limit(1);
-    if (erroResposta) throw new Error(`messages: ${erroResposta.message}`);
-    if ((respostas ?? []).length === 0) return "pendente_velha";
+    if (error) throw new Error(`messages: ${error.message}`);
+    return (data ?? [])[0] as { id: string; type: string; sent_at: string | null; created_at: string } | undefined;
+  };
+  const ultima = await ultimaDoLead(false);
+  if (ultima) {
+    const semTurno = ultima.type === "reaction" || ultima.type === "system";
+    const pendente = semTurno ? await ultimaDoLead(true) : ultima;
+    const velha =
+      pendente !== undefined &&
+      agora.getTime() - Date.parse(pendente.sent_at ?? pendente.created_at) > IDADE_MAXIMA_DA_PENDENTE_MS;
+    if (pendente && (semTurno || velha)) {
+      const { data: respostas, error: erroResposta } = await admin
+        .from("messages")
+        .select("id")
+        .eq("organization_id", c.organization_id)
+        .eq("conversation_id", c.id)
+        .eq("direction", "outbound")
+        .gt("created_at", pendente.created_at)
+        .limit(1);
+      if (erroResposta) throw new Error(`messages: ${erroResposta.message}`);
+      if ((respostas ?? []).length === 0) return semTurno ? "pendente_sem_turno" : "pendente_velha";
+    }
   }
 
   const inicios = [c.last_handoff_at, c.assigned_at, new Date(agora.getTime() - DIA_MS).toISOString()]
