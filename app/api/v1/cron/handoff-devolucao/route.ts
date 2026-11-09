@@ -43,6 +43,7 @@ import {
   type ConversaEmHandoff,
 } from "@/lib/escalacao/devolucao-automatica";
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
+import { detectHumanHandoffRequest } from "@/lib/agent-engine/agent/human-handoff";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { buscaEmLotes } from "@/lib/supabase/em-lotes";
@@ -102,7 +103,7 @@ async function sessoesComAgente(
 
   const { data: agentes, error: erroAgentes } = await admin
     .from("ai_agents")
-    .select("organization_id, published_version_id, ai_agent_versions!ai_agents_published_version_id_fkey(channel_session_id, status)")
+    .select("id, organization_id, published_version_id, ai_agent_versions!ai_agents_published_version_id_fkey(channel_session_id, status)")
     .in("organization_id", orgIds)
     .is("archived_at", null)
     // C01: pausado ou assistido não responde sozinho — devolver seria "para ninguém".
@@ -111,26 +112,86 @@ async function sessoesComAgente(
     .not("published_version_id", "is", null);
   if (erroAgentes) throw new Error(`ai_agents: ${erroAgentes.message}`);
   type Versao = { channel_session_id: string | null; status: string };
+  const aptos = new Set<string>();
   // O embed por FK many-to-one volta como OBJETO em runtime, mas os tipos
   // gerados o declaram como lista — o dispatcher normaliza do mesmo jeito.
   for (const a of (agentes ?? []) as unknown as Array<{
+    id: string;
     organization_id: string;
     ai_agent_versions: Versao | Versao[] | null;
   }>) {
     const v = Array.isArray(a.ai_agent_versions) ? (a.ai_agent_versions[0] ?? null) : a.ai_agent_versions;
-    if (v && v.status === "published") add(a.organization_id, v.channel_session_id);
+    if (v && v.status === "published") {
+      add(a.organization_id, v.channel_session_id);
+      aptos.add(a.id);
+    }
   }
 
   const { data: roteadores, error: erroRoteadores } = await admin
     .from("ai_routers")
-    .select("organization_id, channel_session_id")
+    .select("organization_id, channel_session_id, fallback_agent_id, ai_router_members(agent_id)")
     .in("organization_id", orgIds)
     .eq("is_active", true);
   if (erroRoteadores) throw new Error(`ai_routers: ${erroRoteadores.message}`);
-  for (const r of (roteadores ?? []) as Array<{ organization_id: string; channel_session_id: string | null }>) {
-    add(r.organization_id, r.channel_session_id);
+  for (const r of (roteadores ?? []) as Array<{
+    organization_id: string;
+    channel_session_id: string | null;
+    fallback_agent_id: string | null;
+    ai_router_members: Array<{ agent_id: string }> | null;
+  }>) {
+    // C01: roteador ativo sem destino apto (automático, sem pausa, publicado) é "ninguém".
+    const destinos = [r.fallback_agent_id, ...(r.ai_router_members ?? []).map((m) => m.agent_id)];
+    if (destinos.some((id) => id !== null && aptos.has(id))) add(r.organization_id, r.channel_session_id);
   }
   return out;
+}
+
+const DIA_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * (C01) As proteções relidas por conversa logo antes da devolução: caso aberto,
+ * agente apto na sessão e pedido de pessoa por texto do lead desde o começo do
+ * atendimento humano (ou nas últimas 24 h, o que for antes). A seleção leu casos e
+ * agentes antes do laço, e o lote leva segundos.
+ * shortcut: entre esta releitura e o UPDATE de `retomada.ts` sobram milissegundos
+ * sem trava; fechar de vez pede a condição no próprio UPDATE, no banco.
+ */
+async function motivoParaSegurar(
+  admin: SupabaseClient,
+  c: ConversaEmHandoff,
+  agora: Date,
+): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pediu_pessoa" | null> {
+  const { data: casos, error: erroCasos } = await admin
+    .from("agent_cases")
+    .select("id")
+    .eq("organization_id", c.organization_id)
+    .eq("conversation_id", c.id)
+    .in("status", ["awaiting_human", "escalated"])
+    .limit(1);
+  if (erroCasos) throw new Error(`agent_cases: ${erroCasos.message}`);
+  if ((casos ?? []).length > 0) return "caso_com_equipe";
+
+  const sessoes = (await sessoesComAgente(admin, [c.organization_id])).get(c.organization_id);
+  if (!c.channel_session_id || !sessoes?.has(c.channel_session_id)) return "sessao_sem_agente";
+
+  const inicios = [c.last_handoff_at, c.assigned_at, new Date(agora.getTime() - DIA_MS).toISOString()]
+    .filter((t): t is string => t !== null)
+    .map((t) => new Date(t).getTime())
+    .filter(Number.isFinite);
+  const { data: mensagens, error: erroMensagens } = await admin
+    .from("messages")
+    .select("body")
+    .eq("organization_id", c.organization_id)
+    .eq("conversation_id", c.id)
+    .eq("direction", "inbound")
+    .gte("sent_at", new Date(Math.min(...inicios)).toISOString())
+    .order("sent_at", { ascending: false })
+    .limit(50);
+  if (erroMensagens) throw new Error(`messages: ${erroMensagens.message}`);
+  const pediu = ((mensagens ?? []) as Array<{ body: string | null }>).some((m) =>
+    detectHumanHandoffRequest(m.body ?? ""),
+  );
+  return pediu ? "pediu_pessoa" : null;
 }
 
 export async function devolverHandoffsVencidos(
@@ -145,7 +206,7 @@ export async function devolverHandoffsVencidos(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at",
+      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, last_handoff_reason",
     )
     .in("organization_id", orgIds)
     .in("status", ["open", "pending", "claimed", "ai_handling"])
@@ -181,6 +242,29 @@ export async function devolverHandoffsVencidos(
   let devolvidas = 0;
   let falhas = 0;
   for (const { conversa, minutos } of vencidas) {
+    let segurar: Awaited<ReturnType<typeof motivoParaSegurar>>;
+    try {
+      segurar = await motivoParaSegurar(admin, conversa, agora);
+    } catch (err) {
+      // Sem reler as proteções, não se devolve: conta como falha e segue o lote.
+      falhas++;
+      logger.error("[handoff-devolucao] releitura das proteções falhou", {
+        conversation_id: conversa.id,
+        organization_id: conversa.organization_id,
+        error: err instanceof Error ? err.message : String(err),
+        requestId,
+      });
+      continue;
+    }
+    if (segurar !== null) {
+      logger.info("[handoff-devolucao] fica com a equipe", {
+        conversation_id: conversa.id,
+        organization_id: conversa.organization_id,
+        motivo: segurar,
+        requestId,
+      });
+      continue;
+    }
     const r = await devolverAtendimentoAoAgente(
       { supabase: admin, organizationId: conversa.organization_id, actor: ATOR_DO_CRON, requestId },
       { conversationId: conversa.id, origem: { automatica: { minutos } } },

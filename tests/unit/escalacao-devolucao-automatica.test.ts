@@ -160,6 +160,15 @@ describe("avaliarDevolucao — quem vence", () => {
     expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: true, minutos: 60 });
   });
 
+  it("C01: passagem gravada como pedido de pessoa fica com a equipe", () => {
+    const c = conversa({ last_handoff_at: min(500), last_handoff_reason: "requested_human" });
+    expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: false, motivo: "pediu_pessoa" });
+    expect(avaliarDevolucao({ ...c, last_handoff_reason: "low_confidence" }, selecao(60))).toEqual({
+      devolver: true,
+      minutos: 60,
+    });
+  });
+
   it("sem relógio nenhum: não devolve às cegas", () => {
     const c = conversa({ last_handoff_at: null, status_changed_at: null });
     expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: false, motivo: "sem_relogio" });

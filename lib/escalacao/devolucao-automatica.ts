@@ -49,7 +49,12 @@
  * - **Agente pausado ou assistido** (C01, 09/11/2026): o cron só devolve para
  *   agente `automatic` sem `paused_at`, o mesmo critério do runtime da C01
  *   (`c01-continuacao-runtime.ts`). Devolver para quem não responde é o mesmo
- *   "devolver para ninguém" da sessão sem agente.
+ *   "devolver para ninguém" da sessão sem agente. Roteador só conta com um destino
+ *   apto (fallback ou membro nessas condições).
+ * - **O lead pediu uma pessoa** (C01, 09/11/2026): passagem gravada com
+ *   `last_handoff_reason = 'requested_human'`, ou pedido por texto durante o
+ *   atendimento humano (`detectHumanHandoffRequest`, o detector do motor, lido pelo
+ *   cron só para as vencidas). Fica com a equipe até alguém devolver à mão.
  */
 
 /** Piso e teto do prazo, em minutos. Abaixo de 5 a IA volta no meio da digitação. */
@@ -71,6 +76,8 @@ export interface ConversaEmHandoff {
   last_handoff_at: string | null;
   last_outbound_at: string | null;
   status_changed_at: string | null;
+  /** Opcional: os dublês antigos não o trazem. */
+  last_handoff_reason?: string | null;
 }
 
 /**
@@ -133,6 +140,7 @@ export type MotivoDeNaoDevolver =
   | "nao_esta_com_humano"
   | "status_nao_devolvivel"
   | "caso_com_equipe"
+  | "pediu_pessoa"
   | "sessao_sem_agente"
   | "sem_relogio"
   | "dentro_do_prazo";
@@ -148,6 +156,7 @@ export function avaliarDevolucao(
     return { devolver: false, motivo: "status_nao_devolvivel" };
   }
   if (sel.conversasComCasoAberto.has(c.id)) return { devolver: false, motivo: "caso_com_equipe" };
+  if (c.last_handoff_reason === "requested_human") return { devolver: false, motivo: "pediu_pessoa" };
   const sessoes = sel.sessoesComAgente.get(c.organization_id);
   if (!c.channel_session_id || !sessoes?.has(c.channel_session_id)) {
     return { devolver: false, motivo: "sessao_sem_agente" };
