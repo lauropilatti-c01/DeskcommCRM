@@ -43,7 +43,7 @@ import {
   selecionarVencidas,
   type ConversaEmHandoff,
 } from "@/lib/escalacao/devolucao-automatica";
-import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
+import { devolverAtendimentoAoAgente, IDADE_MAXIMA_DA_PENDENTE_MS } from "@/lib/escalacao/retomada";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { detectHumanHandoffRequest } from "@/lib/agent-engine/agent/human-handoff";
 import { logger } from "@/lib/logger";
@@ -166,7 +166,8 @@ const MENSAGENS_LIDAS = 50;
 
 /**
  * (C01) As proteções relidas por conversa logo antes da devolução: caso aberto,
- * agente apto na sessão e pedido de pessoa por texto do lead desde o começo do
+ * agente apto na sessão, mensagem do lead sem resposta velha demais para o agente
+ * responder e pedido de pessoa por texto do lead desde o começo do
  * atendimento humano (ou nas últimas 24 h, o que for antes). A seleção leu casos e
  * agentes antes do laço, e o lote leva segundos.
  * shortcut: entre esta releitura e o UPDATE de `retomada.ts` sobram milissegundos
@@ -176,7 +177,7 @@ async function motivoParaSegurar(
   admin: SupabaseClient,
   c: ConversaEmHandoff,
   agora: Date,
-): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pediu_pessoa" | "mensagens_demais" | null> {
+): Promise<"caso_com_equipe" | "sessao_sem_agente" | "pendente_velha" | "pediu_pessoa" | "mensagens_demais" | null> {
   const { data: casos, error: erroCasos } = await admin
     .from("agent_cases")
     .select("id")
@@ -189,6 +190,39 @@ async function motivoParaSegurar(
 
   const sessoes = (await sessoesComAgente(admin, [c.organization_id])).get(c.organization_id);
   if (!c.channel_session_id || !sessoes?.has(c.channel_session_id)) return "sessao_sem_agente";
+
+  // C01 (09/11, Lauro): a devolução só pede turno para a mensagem pendente de até
+  // IDADE_MAXIMA_DA_PENDENTE_MS (retomada.ts). Mais velha, a conversa voltaria ao agente
+  // sem resposta e sumiria da fila da equipe: fica com a pessoa. Mesma leitura da retomada.
+  const { data: ultimas, error: erroUltima } = await admin
+    .from("messages")
+    .select("id, type, sent_at, created_at")
+    .eq("organization_id", c.organization_id)
+    .eq("conversation_id", c.id)
+    .eq("direction", "inbound")
+    .order("sent_at", { ascending: false })
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1);
+  if (erroUltima) throw new Error(`messages: ${erroUltima.message}`);
+  const ultima = (ultimas ?? [])[0] as { type: string; sent_at: string | null; created_at: string } | undefined;
+  if (
+    ultima &&
+    ultima.type !== "reaction" &&
+    ultima.type !== "system" &&
+    agora.getTime() - Date.parse(ultima.sent_at ?? ultima.created_at) > IDADE_MAXIMA_DA_PENDENTE_MS
+  ) {
+    const { data: respostas, error: erroResposta } = await admin
+      .from("messages")
+      .select("id")
+      .eq("organization_id", c.organization_id)
+      .eq("conversation_id", c.id)
+      .eq("direction", "outbound")
+      .gt("created_at", ultima.created_at)
+      .limit(1);
+    if (erroResposta) throw new Error(`messages: ${erroResposta.message}`);
+    if ((respostas ?? []).length === 0) return "pendente_velha";
+  }
 
   const inicios = [c.last_handoff_at, c.assigned_at, new Date(agora.getTime() - DIA_MS).toISOString()]
     .filter((t): t is string => t !== null)
