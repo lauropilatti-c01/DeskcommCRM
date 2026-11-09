@@ -67,13 +67,6 @@ interface CenarioBanco {
    * como o Postgres faria.
    */
   marcaNaEscrita?: boolean;
-  /**
-   * (C01) A conversa como está NA HORA DA ESCRITA. Com ela, o UPDATE da conversa só
-   * casa se cada filtro `eq`/`is` bater com esta linha, como o Postgres faria.
-   */
-  conversaNaEscrita?: Record<string, unknown>;
-  /** (C01) Casos abertos que a conferência depois da troca automática encontra. */
-  casosAbertos?: Array<Record<string, unknown>>;
 }
 
 /**
@@ -84,7 +77,6 @@ interface CenarioBanco {
 function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
   const from = (tabela: string) => {
     let ehUpdate = false;
-    let comFiltroDeAbertos = false;
     const filtros: Array<[string, unknown]> = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const chain: any = {
@@ -93,14 +85,8 @@ function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
         filtros.push([coluna, valor]);
         return chain;
       },
-      is: (coluna: string, valor: unknown) => {
-        filtros.push([coluna, valor]);
-        return chain;
-      },
-      in: (coluna: string, valores: unknown[]) => {
-        if (coluna === "status" && valores.includes("awaiting_human")) comFiltroDeAbertos = true;
-        return chain;
-      },
+      is: () => chain,
+      in: () => chain,
       order: () => chain,
       limit: () => chain,
       update: (valores: Record<string, unknown>) => {
@@ -120,12 +106,6 @@ function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
           const condicionado = filtros.some(([c, v]) => c === "ai_opt_out" && v === false);
           const casa = !(condicionado && cenario.marcaNaEscrita === true);
           return Promise.resolve({ data: casa ? { id: CONTATO } : null, error: null });
-        }
-        if (ehUpdate && tabela === "conversations" && cenario.conversaNaEscrita) {
-          const linha = cenario.conversaNaEscrita;
-          const casa = filtros.every(([c, v]) => !(c in linha) || linha[c] === v);
-          if (casa) Object.assign(linha, cap.updates[cap.updates.length - 1]?.valores ?? {});
-          return Promise.resolve({ data: casa ? { id: CONV } : null, error: null });
         }
         if (ehUpdate) {
           const casa = cenario.updateDaConversaCasa ?? true;
@@ -150,7 +130,7 @@ function fazerSupabase(cenario: CenarioBanco, cap: Captura) {
       },
       then: (res: (v: unknown) => unknown) => {
         const listas: Record<string, unknown[]> = {
-          agent_cases: comFiltroDeAbertos ? (cenario.casosAbertos ?? []) : (cenario.chamados ?? []),
+          agent_cases: cenario.chamados ?? [],
           agent_case_events: cenario.eventosDeChamado ?? [],
           conversation_notes: cenario.notas ?? [],
           crm_leads: cenario.negocios ?? [],
@@ -233,6 +213,36 @@ const VISTO = {
   last_outbound_at: "2026-11-09T14:05:00.000000+00:00",
 };
 
+/**
+ * (C01) Dublê da conexão direta da troca automática: registra cada comando da
+ * transação. A corrida de verdade (trava da linha, caso aberto ao mesmo tempo, leitura
+ * concorrente) é provada no Postgres de teste: tests/invariants/devolucao-automatica-transacional.test.ts.
+ */
+function fazerPool(r: { linhaComoVista?: boolean; casoAberto?: boolean; falhaNaTroca?: string } = {}) {
+  const comandos: string[] = [];
+  const nome = (sql: string) => {
+    const t = sql.replace(/\s+/g, " ").trim();
+    if (t.startsWith("select public.fn_service_lock")) return "lock";
+    if (t.endsWith("for update")) return "trava";
+    if (t.includes("from public.agent_cases")) return "caso";
+    if (t.startsWith("update public.conversations")) return "troca";
+    if (t.startsWith("insert into public.conversation_assignment_events")) return "historico";
+    return t;
+  };
+  const client = {
+    query: async (sql: string) => {
+      const c = nome(sql);
+      comandos.push(c);
+      if (c === "troca" && r.falhaNaTroca) throw new Error(r.falhaNaTroca);
+      if (c === "trava") return { rowCount: r.linhaComoVista === false ? 0 : 1, rows: [] };
+      if (c === "caso") return { rowCount: r.casoAberto ? 1 : 0, rows: [] };
+      return { rowCount: 1, rows: [] };
+    },
+    release: () => comandos.push("release"),
+  };
+  return { pool: { connect: async () => client }, comandos };
+}
+
 function novaCaptura(): Captura {
   return { updates: [], inserts: [], rpc: [] };
 }
@@ -242,6 +252,7 @@ async function retomar(
   cap: Captura,
   actor: Actor = USUARIO,
   origem?: OrigemDaRetomada,
+  pool: { connect: () => Promise<unknown> } | null = fazerPool().pool,
 ) {
   return devolverAtendimentoAoAgente(
     {
@@ -250,6 +261,8 @@ async function retomar(
       organizationId: ORG,
       actor,
       requestId: "req-1",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(pool ? { pool: pool as any } : {}),
     },
     { conversationId: CONV, origem },
   );
@@ -396,14 +409,13 @@ describe("devolver o atendimento ao agente", () => {
   it("devolução automática (prazo vencido): o rastro diz que foi o prazo, não uma pessoa", async () => {
     const cap = novaCaptura();
     const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
-    const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, { automatica: { minutos: 60, visto: VISTO } });
+    const { pool, comandos } = fazerPool();
+    const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, { automatica: { minutos: 60, visto: VISTO } }, pool);
     expect(res.ok).toBe(true);
-    // (C01) Sem o release do clique: a troca é a escrita condicional, e o histórico sai igual.
+    // (C01) Sem o release do clique: trava, caso, troca e histórico numa transação só.
     expect(cap.rpc.some((r) => r.fn === "fn_conversation_assign")).toBe(false);
-    expect(cap.inserts).toContainEqual({
-      tabela: "conversation_assignment_events",
-      valores: expect.objectContaining({ from_user_id: ATENDENTE, to_user_id: null, reason: "release" }),
-    });
+    expect(comandos).toEqual(["begin", "lock", "trava", "caso", "troca", "historico", "commit", "release"]);
+    expect(cap.updates.some((u) => u.tabela === "conversations")).toBe(false);
 
     // A autorização do contato entra como REGRA DE AUTOMAÇÃO, não como
     // "retomada_manual": quem investiga por que a IA voltou a falar lê daqui.
@@ -412,94 +424,75 @@ describe("devolver o atendimento ao agente", () => {
         valores: expect.objectContaining({ ai_authorized_reason: "automacao:devolucao_apos_prazo" }),
       }),
     );
-    // As três travas saem do mesmo jeito que no clique.
-    expect(cap.updates.find((u) => u.tabela === "conversations")?.valores).toMatchObject({
-      bot_silenced_until: null,
-      assignee_kind: "ai",
-    });
     // E a linha do tempo diz o prazo, como ato do sistema.
     const atividade = cap.inserts.find((i) => i.tabela === "crm_lead_activities");
     expect(atividade?.valores).toMatchObject({ type: "handoff_resolved", actor_kind: "system" });
     expect(JSON.stringify(atividade?.valores)).toContain("automaticamente após 60 min");
   });
 
-  describe("C01: a troca automática só acontece se ninguém agiu depois da leitura", () => {
+  describe("C01: a troca automática é uma transação só, sem compensação", () => {
     const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
     const automatica = { automatica: { minutos: 5, visto: VISTO } };
+    const contato = { contato: { id: CONTATO, force_human: true } };
     const nadaSaiu = (cap: Captura) => {
-      expect(cap.rpc.some((r) => r.fn === "fn_conversation_assign")).toBe(false);
-      expect(cap.rpc.some((r) => r.fn === "emit_event")).toBe(false);
-      expect(cap.inserts.some((i) => i.tabela === "conversation_assignment_events")).toBe(false);
+      expect(cap.rpc).toEqual([]);
+      expect(cap.inserts).toEqual([]);
+      expect(cap.updates.some((u) => u.tabela === "conversations")).toBe(false);
       // a trava do contato volta como estava
       expect(cap.updates.filter((u) => u.tabela === "contacts").at(-1)?.valores).toEqual({ force_human: true });
     };
 
-    it("a atendente respondeu no meio: nada muda para ela", async () => {
+    it("a linha não está como o cron viu (assumiu, transferiu ou respondeu): rollback, nada muda", async () => {
       const cap = novaCaptura();
-      const linha = { ...VISTO, last_outbound_at: "2026-11-09T14:09:30.000000+00:00" };
-      const res = await retomar(
-        cenarioComAtendimentoHumano({ contato: { id: CONTATO, force_human: true }, conversaNaEscrita: linha }),
-        cap,
-        cron,
-        automatica,
-      );
+      const { pool, comandos } = fazerPool({ linhaComoVista: false });
+      const res = await retomar(cenarioComAtendimentoHumano(contato), cap, cron, automatica, pool);
       expect(res).toEqual({ ok: false, erro: "assignment_conflict" });
-      expect(linha.assigned_to_user_id).toBe(ATENDENTE);
-      expect(linha.bot_silenced_until).toBe("infinity");
+      expect(comandos).toEqual(["begin", "lock", "trava", "rollback", "release"]);
       nadaSaiu(cap);
     });
 
-    it("outra pessoa assumiu no meio: a conversa fica com ela", async () => {
+    it("caso aberto com a linha já travada: rollback antes de trocar", async () => {
       const cap = novaCaptura();
-      const OUTRA = "77777777-7777-4777-8777-777777777777";
-      const linha = { ...VISTO, assigned_to_user_id: OUTRA, assigned_at: "2026-11-09T14:09:00.000000+00:00" };
-      const res = await retomar(
-        cenarioComAtendimentoHumano({ contato: { id: CONTATO, force_human: true }, conversaNaEscrita: linha }),
-        cap,
-        cron,
-        automatica,
-      );
+      const { pool, comandos } = fazerPool({ casoAberto: true });
+      const res = await retomar(cenarioComAtendimentoHumano(contato), cap, cron, automatica, pool);
       expect(res).toEqual({ ok: false, erro: "assignment_conflict" });
-      expect(linha.assigned_to_user_id).toBe(OUTRA);
+      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "rollback", "release"]);
       nadaSaiu(cap);
     });
 
-    it("caso aberto no meio: a troca é desfeita e volta tudo como estava", async () => {
+    it("erro no meio da transação: rollback e falha com detalhe (defeito, não corrida)", async () => {
       const cap = novaCaptura();
-      const linha: Record<string, unknown> = { ...VISTO };
-      const res = await retomar(
-        cenarioComAtendimentoHumano({
-          contato: { id: CONTATO, force_human: true },
-          conversaNaEscrita: linha,
-          casosAbertos: [{ id: CHAMADO }],
-        }),
-        cap,
-        cron,
-        automatica,
-      );
-      expect(res).toEqual({ ok: false, erro: "assignment_conflict" });
-      expect(linha).toMatchObject({ ...VISTO });
-      expect(cap.updates.filter((u) => u.tabela === "conversations").at(-1)?.valores).not.toHaveProperty(
-        "last_outbound_at",
-      );
+      const { pool, comandos } = fazerPool({ falhaNaTroca: "deadlock detected" });
+      const res = await retomar(cenarioComAtendimentoHumano(contato), cap, cron, automatica, pool);
+      expect(res).toEqual({ ok: false, erro: "assignment_conflict", detalhe: "deadlock detected" });
+      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "troca", "rollback", "release"]);
       nadaSaiu(cap);
     });
 
-    it("nada mudou: a troca acontece", async () => {
+    it("conversa sem dono humano: troca sem histórico de atribuição", async () => {
       const cap = novaCaptura();
-      const linha: Record<string, unknown> = { ...VISTO };
-      const res = await retomar(cenarioComAtendimentoHumano({ conversaNaEscrita: linha }), cap, cron, automatica);
+      const { pool, comandos } = fazerPool();
+      const res = await retomar(
+        cenarioComAtendimentoHumano({ conversa: conversaPassadaAHumano({ assigned_to_user_id: null }) }),
+        cap,
+        cron,
+        { automatica: { minutos: 5, visto: { ...VISTO, assigned_to_user_id: null, assigned_to_user_name: null } } },
+        pool,
+      );
       expect(res.ok).toBe(true);
-      expect(linha).toMatchObject({ assigned_to_user_id: null, assignee_kind: "ai", bot_silenced_until: null });
+      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "troca", "commit", "release"]);
     });
 
-    it("automática sem o estado visto: nada é escrito", async () => {
-      const cap = novaCaptura();
-      const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, {
-        automatica: { minutos: 5 },
-      } as unknown as OrigemDaRetomada);
-      expect(res).toMatchObject({ ok: false, erro: "assignment_conflict" });
-      expect(cap.updates).toEqual([]);
+    it("automática sem o estado visto ou sem a conexão direta: nada é escrito", async () => {
+      for (const [origem, pool] of [
+        [{ automatica: { minutos: 5 } } as unknown as OrigemDaRetomada, fazerPool().pool],
+        [automatica, null],
+      ] as const) {
+        const cap = novaCaptura();
+        const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, origem, pool);
+        expect(res).toMatchObject({ ok: false, erro: "assignment_conflict" });
+        expect(cap.updates).toEqual([]);
+      }
     });
   });
 

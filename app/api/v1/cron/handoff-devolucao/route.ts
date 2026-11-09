@@ -38,11 +38,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import {
+  CASOS_QUE_SEGURAM,
   lerPrazoDeDevolucaoMinutos,
   selecionarVencidas,
   type ConversaEmHandoff,
 } from "@/lib/escalacao/devolucao-automatica";
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
+import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { detectHumanHandoffRequest } from "@/lib/agent-engine/agent/human-handoff";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -147,6 +149,15 @@ async function sessoesComAgente(
 }
 
 const DIA_MS = 24 * 60 * 60 * 1000;
+
+/** (C01) A troca automática é uma transação `pg`; sem a URL do banco, a retomada recusa sem escrever. */
+function conexaoDireta() {
+  try {
+    return getRequestPool();
+  } catch {
+    return undefined;
+  }
+}
 /** Mensagens do lead lidas por conversa; acima disso a cobertura é incompleta e a conversa fica. */
 const MENSAGENS_LIDAS = 50;
 
@@ -168,7 +179,7 @@ async function motivoParaSegurar(
     .select("id")
     .eq("organization_id", c.organization_id)
     .eq("conversation_id", c.id)
-    .in("status", ["awaiting_human", "escalated"])
+    .in("status", [...CASOS_QUE_SEGURAM])
     .limit(1);
   if (erroCasos) throw new Error(`agent_cases: ${erroCasos.message}`);
   if ((casos ?? []).length > 0) return "caso_com_equipe";
@@ -232,7 +243,7 @@ export async function devolverHandoffsVencidos(
         .select("conversation_id")
         .in("organization_id", orgIds) // índice agent_cases_conv_idx começa pela organização
         .in("conversation_id", lote)
-        .in("status", ["awaiting_human", "escalated"]),
+        .in("status", [...CASOS_QUE_SEGURAM]),
   );
   if (erroCasos) throw new Error(`agent_cases: ${erroCasos.message}`);
 
@@ -270,7 +281,13 @@ export async function devolverHandoffsVencidos(
       continue;
     }
     const r = await devolverAtendimentoAoAgente(
-      { supabase: admin, organizationId: conversa.organization_id, actor: ATOR_DO_CRON, requestId },
+      {
+        supabase: admin,
+        organizationId: conversa.organization_id,
+        actor: ATOR_DO_CRON,
+        requestId,
+        pool: conexaoDireta(),
+      },
       {
         conversationId: conversa.id,
         origem: {

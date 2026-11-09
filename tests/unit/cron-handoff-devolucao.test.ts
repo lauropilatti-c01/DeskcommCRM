@@ -343,6 +343,12 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     expect(devolver).not.toHaveBeenCalled();
   });
 
+  it("C01: caso esperando o lead também segura (só vira 'esperando a equipe', nunca sai do aberto)", async () => {
+    banco.agent_cases = [{ organization_id: ORG, conversation_id: VENCIDA, status: "awaiting_lead" }];
+    await chamar();
+    expect(devolver).not.toHaveBeenCalled();
+  });
+
   it("C01: agente pausado ou assistido não recebe a conversa", async () => {
     banco.ai_agents = [{ ...banco.ai_agents[0], paused_at: min(10) }];
     await chamar();

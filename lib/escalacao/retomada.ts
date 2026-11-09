@@ -52,6 +52,7 @@
  * `handoff-devolucao` (chama esta MESMA função com `origem.automatica`).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type pg from "pg";
 
 import type { Actor } from "@/lib/api/handlers/types";
 import { audit } from "@/lib/audit";
@@ -61,6 +62,7 @@ import { logger } from "@/lib/logger";
 import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 
 import { lerContinuidadeHumana, type ContinuidadeHumana } from "./continuidade";
+import { transferirSeNadaMudou, type EstadoVisto } from "./troca-automatica";
 
 export interface RetomadaDeps {
   /** Admin client (service role) OU client do request — os dois filtram org aqui. */
@@ -69,6 +71,8 @@ export interface RetomadaDeps {
   actor: Actor;
   requestId: string;
   apiTokenId?: string | null;
+  /** (C01) Conexão direta: obrigatória na devolução automática, que troca numa transação só. */
+  pool?: pg.Pool;
 }
 
 export type RetomadaFalha =
@@ -99,25 +103,8 @@ export type RetomadaFalha =
  * isso, senão a linha do tempo mostra "devolvido ao agente" sem ninguém ter
  * devolvido, e quem lê procura o colega que clicou.
  */
+export type { EstadoVisto };
 export type OrigemDaRetomada = { automatica: { minutos: number; visto: EstadoVisto } };
-
-/**
- * (C01) A conversa como o cron a viu ao escolhê-la. A devolução automática só
- * acontece se ela ainda está EXATAMENTE assim no instante da escrita: dono, hora em
- * que assumiu, última saída, passagem e silêncio. Qualquer ato humano no meio
- * (assumir, transferir, responder) muda uma dessas colunas e a escrita casa 0 linhas.
- */
-export interface EstadoVisto {
-  status: string | null;
-  assignee_kind: string | null;
-  assigned_to_user_id: string | null;
-  assigned_to_user_name: string | null;
-  assigned_at: string | null;
-  bot_silenced_until: string | null;
-  last_handoff_at: string | null;
-  last_handoff_reason: string | null;
-  last_outbound_at: string | null;
-}
 
 export type RetomadaResultado =
   | {
@@ -161,9 +148,14 @@ export async function devolverAtendimentoAoAgente(
   if (convErr) return { ok: false, erro: "conversation_not_found", detalhe: convErr.message };
   if (!convData) return { ok: false, erro: "conversation_not_found" };
   const conv = convData as unknown as ConversaRow;
-  // (C01) Automática sem o estado visto não tem como provar que ninguém agiu: nada é escrito.
-  if (input.origem && !input.origem.automatica.visto) {
-    return { ok: false, erro: "assignment_conflict", detalhe: "devolução automática sem o estado visto" };
+  // (C01) Automática sem o estado visto ou sem a conexão direta (a troca é uma transação
+  // `pg`) não tem como provar que ninguém agiu: nada é escrito.
+  if (input.origem && (!input.origem.automatica.visto || !deps.pool)) {
+    return {
+      ok: false,
+      erro: "assignment_conflict",
+      detalhe: "devolução automática sem o estado visto ou sem conexão direta",
+    };
   }
 
   // (0) A TRAVA PERMANENTE (issue 2379) — ANTES de ler continuidade e, sobretudo,
@@ -230,7 +222,14 @@ export async function devolverAtendimentoAoAgente(
     : (conv.status ?? "open");
 
   if (input.origem) {
-    const falha = await transferirSeNadaMudou(deps, input.conversationId, input.origem.automatica.visto, proximoStatus);
+    const falha = await transferirSeNadaMudou(
+      deps.pool as pg.Pool, // conferida no começo, antes de qualquer escrita
+      deps.organizationId,
+      input.conversationId,
+      conv.contact_id,
+      input.origem.automatica.visto,
+      proximoStatus,
+    );
     if (falha) {
       await restaurarTrava(deps, conv.contact_id, travaEstavaLigada);
       return falha;
@@ -481,104 +480,6 @@ function recusarSempreHumano(
  * Devolver metade (conversa com humano e contato destravado) é pior que não
  * devolver. Falha aqui só loga — o erro original é o que o chamador precisa ver.
  */
-/**
- * (C01) A troca da devolução AUTOMÁTICA, em UMA escrita condicional: solta o dono e
- * entrega à IA (as colunas que `fn_conversation_assign` muda no release, mais as da
- * devolução) só se a conversa está como o cron a viu. Assim nenhuma pessoa que
- * assumiu ou respondeu no meio perde a conversa (o release do clique usa
- * `p_enforce_expected: false`, e o UPDATE seguinte só exige dono nulo).
- *
- * Caso aberto não muda a linha da conversa, então ele é conferido logo DEPOIS da
- * troca e antes de qualquer turno: se apareceu (ou não deu para ler), a troca é
- * desfeita com outra escrita condicional, que só pega se ninguém mexeu depois de nós.
- * O histórico de atribuição (o mesmo insert da função do banco) só é gravado quando
- * a troca fica. Devolve null quando a troca ficou; senão, a falha para o chamador.
- */
-async function transferirSeNadaMudou(
-  deps: RetomadaDeps,
-  conversationId: string,
-  visto: EstadoVisto,
-  proximoStatus: string,
-): Promise<{ ok: false; erro: RetomadaFalha; detalhe?: string } | null> {
-  const { supabase, organizationId } = deps;
-  const escritoEm = new Date().toISOString();
-  let troca = supabase
-    .from("conversations")
-    .update({
-      assigned_to_user_id: null,
-      assigned_to_user_name: null,
-      assigned_at: null,
-      unread_count_for_assignee: 0,
-      bot_silenced_until: null,
-      last_handoff_at: null,
-      last_handoff_reason: null,
-      assignee_kind: "ai",
-      status: proximoStatus,
-      status_changed_at: escritoEm,
-      updated_at: escritoEm,
-    })
-    .eq("id", conversationId)
-    .eq("organization_id", organizationId);
-  for (const [coluna, valor] of Object.entries(visto)) {
-    troca = valor === null ? troca.is(coluna, null) : troca.eq(coluna, valor);
-  }
-  const { data: trocada, error: trocaErr } = await troca.select("id").maybeSingle();
-  if (trocaErr) return { ok: false, erro: "assignment_conflict", detalhe: trocaErr.message };
-  // 0 linhas: alguém assumiu, transferiu ou respondeu depois da leitura. A pessoa ganhou.
-  if (!trocada) return { ok: false, erro: "assignment_conflict" };
-
-  const { data: casos, error: casoErr } = await supabase
-    .from("agent_cases")
-    .select("id")
-    .eq("organization_id", organizationId)
-    .eq("conversation_id", conversationId)
-    .in("status", ["awaiting_human", "escalated"])
-    .limit(1);
-  if (casoErr || (casos ?? []).length > 0) {
-    // Só o que a troca mudou volta; a última saída não foi tocada e pode ter avançado.
-    const { last_outbound_at: _naoTocada, ...antes } = visto;
-    const { data: desfeita, error: desfazErr } = await supabase
-      .from("conversations")
-      .update({ ...antes, status_changed_at: escritoEm })
-      .eq("id", conversationId)
-      .eq("organization_id", organizationId)
-      .eq("assignee_kind", "ai")
-      .is("assigned_to_user_id", null)
-      .eq("status_changed_at", escritoEm)
-      .select("id")
-      .maybeSingle();
-    if (desfazErr || !desfeita) {
-      logger.error("[escalacao.retomada] troca automática não foi desfeita com caso aberto", {
-        conversation_id: conversationId,
-        error: desfazErr?.message ?? casoErr?.message ?? "0 linhas",
-      });
-      return { ok: false, erro: "assignment_conflict", detalhe: "troca não desfeita com caso aberto" };
-    }
-    // Leitura do caso que falhou é defeito de banco (falha); caso aberto é recusa esperada.
-    return casoErr
-      ? { ok: false, erro: "assignment_conflict", detalhe: casoErr.message }
-      : { ok: false, erro: "assignment_conflict" };
-  }
-
-  if (visto.assigned_to_user_id !== null) {
-    const { error: eventoErr } = await supabase.from("conversation_assignment_events").insert({
-      organization_id: organizationId,
-      conversation_id: conversationId,
-      from_user_id: visto.assigned_to_user_id,
-      to_user_id: null,
-      changed_by: null,
-      reason: "release",
-    });
-    if (eventoErr) {
-      logger.error("[escalacao.retomada] histórico do release automático não gravado", {
-        conversation_id: conversationId,
-        error: eventoErr.message,
-      });
-    }
-  }
-  return null;
-}
-
 async function restaurarTrava(
   deps: RetomadaDeps,
   contactId: string | null,

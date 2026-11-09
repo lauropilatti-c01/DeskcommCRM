@@ -41,7 +41,7 @@
  *   quem está com humano de forma durável: `'infinity'`, `assignee_kind='user'`
  *   ou `assigned_to_user_id` preenchido.
  * - **Caso aberto esperando a equipe** (C01, 09/11/2026): `agent_cases` em
- *   `awaiting_human` ou `escalated` na conversa. A IA abriu o caso porque não
+ *   `awaiting_human`, `awaiting_lead` ou `escalated` na conversa (`CASOS_QUE_SEGURAM`). A IA abriu o caso porque não
  *   podia responder (dinheiro, exceção, pedido de pessoa); devolver traria de
  *   volta, no tick seguinte, a mesma pergunta que ela não sabe responder, e a
  *   devolução reenfileira a última mensagem pendente do lead. O caso continua
@@ -60,6 +60,15 @@
 /** Piso e teto do prazo, em minutos. Abaixo de 5 a IA volta no meio da digitação. */
 export const PRAZO_MIN_MINUTOS = 5;
 export const PRAZO_MAX_MINUTOS = 24 * 60;
+
+/**
+ * (C01) Estados de caso que seguram a conversa com a equipe na devolução automática.
+ * `awaiting_lead` entra porque só nasce de `awaiting_human` e volta para ele quando o
+ * lead responde: com ele no conjunto, a ÚNICA entrada é o INSERT de um caso novo, e
+ * todo INSERT em `agent_cases` trava a linha da conversa (`FOR KEY SHARE`, a chave
+ * estrangeira) — a mesma linha que a troca abaixo trava com `FOR UPDATE`.
+ */
+export const CASOS_QUE_SEGURAM = ["awaiting_human", "awaiting_lead", "escalated"] as const;
 
 /** Status em que faz sentido devolver — os mesmos de `retomada.ts`. */
 const STATUS_DEVOLVIVEIS = new Set(["open", "pending", "claimed", "ai_handling"]);
@@ -132,7 +141,7 @@ export interface Selecao {
   prazoPorOrg: ReadonlyMap<string, number>;
   /** `organization_id` → sessões com agente publicado (ou roteador ativo). */
   sessoesComAgente: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Conversas com caso `awaiting_human`/`escalated`: ficam com a equipe. */
+  /** Conversas com caso aberto ou encaminhado (`CASOS_QUE_SEGURAM`): ficam com a equipe. */
   conversasComCasoAberto: ReadonlySet<string>;
   agoraMs: number;
 }
