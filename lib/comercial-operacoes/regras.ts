@@ -246,13 +246,14 @@ export function classificarRetomada(
 // Fila (OP01)
 // ---------------------------------------------------------------------------
 
-export type MotivoDaFila = "janela_fechando" | "retorno_hoje" | "caso_com_equipe" | "esperando_resposta";
+export type MotivoDaFila = "janela_fechando" | "retorno_atrasado" | "retorno_hoje" | "caso_com_equipe" | "esperando_resposta";
 
 const ORDEM_DA_FILA: Record<MotivoDaFila, number> = {
   janela_fechando: 0,
-  retorno_hoje: 1,
-  caso_com_equipe: 2,
-  esperando_resposta: 3,
+  retorno_atrasado: 1,
+  retorno_hoje: 2,
+  caso_com_equipe: 3,
+  esperando_resposta: 4,
 };
 
 export interface SinaisDaFila {
@@ -261,8 +262,10 @@ export interface SinaisDaFila {
   /** Fim da janela de 24 h (última do lead + 24 h), se houver entrada. */
   janela_fecha_em: string | null;
   caso_aberto: boolean;
-  /** Retorno marcado (agendado ou combinado) para hoje ou já vencido. */
+  /** Retorno marcado (agendado ou combinado) para hoje, no fuso de Brasília. */
   retorno_hoje: boolean;
+  /** Retorno de um dia anterior ao de hoje, no fuso de Brasília. */
+  retorno_atrasado?: boolean;
   /** Desde quando espera (régua da fila do inbox). */
   esperando_desde: string | null;
 }
@@ -272,6 +275,7 @@ export function motivoDaFila(s: SinaisDaFila, agora: Date): MotivoDaFila | null 
   const fechando =
     s.esperando && s.janela_fecha_em !== null && ms(s.janela_fecha_em) - agora.getTime() < 2 * HORA;
   if (fechando) return "janela_fechando";
+  if (s.retorno_atrasado) return "retorno_atrasado";
   if (s.retorno_hoje) return "retorno_hoje";
   if (s.caso_aberto) return "caso_com_equipe";
   if (s.esperando) return "esperando_resposta";

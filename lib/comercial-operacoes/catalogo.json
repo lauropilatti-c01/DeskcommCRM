@@ -1,5 +1,5 @@
 {
-  "versao": "2026-11-09.1",
+  "versao": "2026-11-09.2",
   "nota": "Fonte única do catálogo das atendentes. A ferramenta crm_comercial_consultar (operação catalogo) devolve uma cópia idêntica, em lib/comercial-operacoes/catalogo.json do fork; conferir com docs/comercial/operacoes/conferir_catalogo.py antes de publicar.",
   "operacoes": [
     {
@@ -7,11 +7,11 @@
       "grupo": "Meu dia",
       "titulo": "Organize meu dia",
       "pergunta": "Usando o deskcomm-marina, organize a minha fila de hoje: quem está esperando resposta, casos com a equipe e retornos marcados.",
-      "para_que": "Saber por onde começar: quem espera há mais tempo, quem tem a janela de 24 h fechando e quem tem retorno marcado para hoje.",
+      "para_que": "Ver até 5 prioridades por vez, distinguindo retornos atrasados dos de hoje, com contagens de conversas sem duplicação e links para agir.",
       "dados": "Conversas atribuídas, casos com a equipe e retornos agendados ou combinados.",
       "estado": "disponivel",
       "operacao": "fila",
-      "limite": "A chave não identifica quem pergunta: sem vínculo, a lista vem de todos os responsáveis; peça com o seu nome para filtrar."
+      "limite": "Sem vínculo pessoal na chave, a fila vem de todos os responsáveis; peça pelo nome para filtrar. O complemento sem atendente continua sendo da empresa, tem paginação própria e não inclui todas as conversas sem responsável. A Marina pode estar cuidando delas."
     },
     {
       "id": "OP02",
@@ -61,12 +61,12 @@
       "id": "OP05",
       "grupo": "Meu dia",
       "titulo": "Quem respondeu e está sem atendente?",
-      "pergunta": "(em preparação; a fila já mostra as 5 sem dono que esperam há mais tempo)",
+      "pergunta": "(em preparação; a fila já oferece um complemento sem atendente, em páginas de 5)",
       "para_que": "Não deixar ninguém esperando sem dono.",
       "dados": "Entrada recente e responsável atual.",
       "estado": "em_preparacao",
       "operacao": null,
-      "limite": "Ainda não existe consulta validada."
+      "limite": "A consulta específica ainda não foi validada. O complemento da fila considera entradas dos últimos 7 dias com espera superior a 30 min e exclui conversas já consideradas por responsável, caso ou retorno. Não prova que toda mensagem exija resposta humana."
     },
     {
       "id": "OP06",

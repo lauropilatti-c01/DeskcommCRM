@@ -7,6 +7,7 @@
  * só com o vínculo `pessoa:` da chave conferido; (6) nada é escrito — o banco falso nem tem como.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import catalogo from "@/lib/comercial-operacoes/catalogo.json";
@@ -332,6 +333,95 @@ describe("retomada", () => {
 });
 
 describe("fila", () => {
+  it("separa retorno vencido de hoje no fuso de Brasília, sem somar duas vezes um caso com retorno", async () => {
+    const c = cenario();
+    c.t.agent_cases!.push({ organization_id: A, conversation_id: c.filaU1.cid, status: "awaiting_human", title: "Conferir condição" });
+    c.t.cron_jobs!.push({ organization_id: A, contact_id: c.filaU1.ct, kind: "at", job_kind: "followup_turn", enabled: true, cancelled_at: null, next_run_at: "2026-11-08T01:00:00Z" }); // ainda dia 7 em Brasília
+    c.t.crm_leads!.push({ organization_id: A, contact_id: c.bolaComLead.ct, status: "open", custom_fields: { retorno_combinado: "2026-11-08" } });
+    const r = await consultarFila({ sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: null, limite: 1 });
+    expect(r.cobertura).toMatchObject({ total: 3, exibidos: 1 });
+    expect(r.resumo).toMatchObject({
+      conversas_com_pendencia: 3,
+      por_motivo_principal: { janela_fechando: 1, retorno_atrasado: 1, retorno_hoje: 1, caso_com_equipe: 0, esperando_resposta: 0 },
+      sinais_sobrepostos: { retornos_atrasados: 1, retornos_hoje: 1, casos_com_equipe: 1, esperando_resposta: 2 },
+    });
+    const outra = await consultarFila({ sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: null, limite: 10 });
+    expect(outra.itens).toEqual(expect.arrayContaining([
+      expect.objectContaining({ conversa_id: c.filaU1.cid, motivo: "retorno_atrasado", retorno_situacao: "atrasado" }),
+      expect.objectContaining({ conversa_id: c.bolaComLead.cid, motivo: "retorno_hoje", retorno_situacao: "hoje" }),
+    ]));
+  });
+
+  it("usa o retorno devido mais antigo e inclui hoje em Brasília mesmo quando UTC já é amanhã", async () => {
+    const c = cenario();
+    for (const next_run_at of ["2026-11-06T14:00:00Z", "2026-11-08T17:00:00Z"]) {
+      c.t.cron_jobs!.push({ organization_id: A, contact_id: c.bolaComLead.ct, kind: "at", job_kind: "followup_turn", enabled: true, cancelled_at: null, next_run_at });
+    }
+    c.t.crm_leads!.push({ organization_id: A, contact_id: c.cuida.ct, status: "open", custom_fields: { retorno_combinado: "2026-11-09T01:00:00Z" } }); // hoje às 22h
+    c.t.crm_leads!.push({ organization_id: A, contact_id: c.avaliar1.ct, status: "open", custom_fields: { retorno_combinado: "2026-11-09T03:00:00Z" } }); // amanhã à meia-noite
+    c.t.crm_leads!.push({ organization_id: A, contact_id: c.avaliar2.ct, status: "open", custom_fields: { retorno_combinado: "2026-11-08Tinválido" } });
+    const r = await consultarFila({ sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: null, limite: 10 });
+    expect(r.itens).toEqual(expect.arrayContaining([
+      expect.objectContaining({ conversa_id: c.bolaComLead.cid, retorno_em: "06/11 11:00", retorno_situacao: "atrasado" }),
+      expect.objectContaining({ conversa_id: c.cuida.cid, retorno_situacao: "hoje" }),
+    ]));
+    expect(r.itens.map((i) => (i as { conversa_id: string }).conversa_id)).not.toContain(c.avaliar1.cid);
+    expect(r.itens.map((i) => (i as { conversa_id: string }).conversa_id)).not.toContain(c.avaliar2.cid);
+  });
+
+  it("pagina o complemento sem atendente de forma independente e distingue sua contagem da fila", async () => {
+    const c = cenario();
+    const modelo = c.t.conversations!.find((cv) => cv.id === c.responder.cid)!;
+    for (let n = 0; n < 7; n++) {
+      c.t.conversations!.push({ ...modelo, id: id(9000 + n), contact_id: id(9100 + n) });
+      c.t.contacts!.push({ id: id(9100 + n), organization_id: A, name: `Pessoa ${n}`, tags: [] });
+    }
+    c.t.agent_cases!.push({ organization_id: A, conversation_id: c.responder.cid, status: "awaiting_human", title: "Caso sem atendente" });
+    const entrada = { sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: null, limite: 1 };
+    const primeira = await consultarFila(entrada);
+    const complemento = primeira.sem_dono as { total: number; mais_antigas: Array<{ conversa_id: string }>; proximo_cursor: string | null };
+    expect(complemento.total).toBe(7);
+    expect(complemento.mais_antigas).toHaveLength(5);
+    expect(complemento.proximo_cursor).toBe("o:5");
+    expect(primeira.resumo).toMatchObject({ conversas_com_pendencia: 3, sem_atendente_na_fila: 1, sem_atendente_no_complemento: 7, conversas_distintas_nesta_consulta: 10 });
+    const segunda = await consultarFila({ ...entrada, cursor_sem_dono: complemento.proximo_cursor! });
+    const restante = segunda.sem_dono as typeof complemento;
+    expect(restante.mais_antigas).toHaveLength(2);
+    expect(restante.proximo_cursor).toBeNull();
+    expect(new Set([...complemento.mais_antigas, ...restante.mais_antigas].map((cv) => cv.conversa_id)).size).toBe(7);
+    expect(segunda.itens).toEqual(primeira.itens);
+    expect(texto(primeira)).not.toContain(c.deFora.cid);
+  });
+
+  it("declara que o complemento é da empresa, mesmo quando a fila é de uma pessoa", async () => {
+    const c = cenario();
+    const r = await consultarFila({ sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: { user_id: U1, nome: "Atendente A", origem: "chave" }, limite: 10 });
+    expect(r.sem_dono).toMatchObject({ alcance: "empresa inteira; não é a fila pessoal da atendente", total: 1 });
+    expect(r.resumo).toMatchObject({ conversas_com_pendencia: 1, sem_atendente_no_complemento: 1 });
+    expect(String(r.como_apresentar)).toMatch(/não some/);
+  });
+
+  it("mostra cinco prioridades por padrão, mantendo o resumo da fila inteira", async () => {
+    const c = cenario();
+    const modelo = c.t.conversations!.find((cv) => cv.id === c.filaU1.cid)!;
+    for (let n = 0; n < 6; n++) c.t.conversations!.push({ ...modelo, id: id(8000 + n) });
+    const r = await consultarFila({ sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: null });
+    expect(r.itens).toHaveLength(5);
+    expect(r.cobertura).toMatchObject({ total: 8, exibidos: 5 });
+    expect(r.resumo).toMatchObject({ conversas_com_pendencia: 8 });
+    expect(r.proximo_cursor).toBe("o:5");
+  });
+
+  it("expõe o corte das fontes, em vez de prometer contagem completa de uma fila limitada", async () => {
+    const c = cenario();
+    const modelo = c.t.conversations!.find((cv) => cv.id === c.responder.cid)!;
+    for (let n = 0; n < 1000; n++) c.t.conversations!.push({ ...modelo, id: id(10000 + n) });
+    const r = await consultarFila({ sb: bancoFalso(c.t).sb, org: A, agora: AGORA, base: BASE, responsavel: null });
+    expect(r.cobertura.completa).toBe(false);
+    expect(r.sem_dono).toMatchObject({ cobertura: { completa: false, examinados: 1000 } });
+    expect(r.limitacoes.join(" ")).toMatch(/cortada/);
+  });
+
   it("sem vínculo: todos os responsáveis, janela fechando primeiro, e diz que não sabe quem pergunta", async () => {
     const c = cenario();
     const { sb } = bancoFalso(c.t);
@@ -416,6 +506,22 @@ describe("a ferramenta", () => {
   afterEach(() => vi.useRealTimers());
   const ctx = (sb: SupabaseClient, apiTokenId = "tok-sem-vinculo"): McpContext =>
     ({ organizationId: A, role: "agent", actor: "teste", apiTokenId, requestId: "r1", supabase: sb }) as unknown as McpContext;
+
+  it("o contrato MCP transmite o cursor independente e mantém a fila curta por padrão", async () => {
+    const c = cenario();
+    const modelo = c.t.conversations!.find((cv) => cv.id === c.responder.cid)!;
+    const atribuida = c.t.conversations!.find((cv) => cv.id === c.filaU1.cid)!;
+    for (let n = 0; n < 6; n++) {
+      c.t.conversations!.push({ ...modelo, id: id(18000 + n) }, { ...atribuida, id: id(19000 + n) });
+    }
+    const schema = z.object(crmComercialConsultar.inputSchema);
+    const args = schema.parse({ operacao: "fila", cursor_sem_dono: "o:5", limite_sem_dono: 2 });
+    const r = await crmComercialConsultar.handler(args, ctx(bancoFalso(c.t).sb)) as Record<string, unknown>;
+    expect(r.itens).toHaveLength(5);
+    expect(r.sem_dono).toMatchObject({ total: 7, cobertura: { exibidos: 2 }, proximo_cursor: null });
+    expect(schema.safeParse({ operacao: "fila", limite_sem_dono: 21 }).success).toBe(false);
+    expect(schema.safeParse({ operacao: "fila", limite: 0 }).success).toBe(false);
+  });
 
   it("catalogo devolve as operações da fonte única", async () => {
     const { sb, usadas } = bancoFalso(cenario().t);
