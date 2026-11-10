@@ -59,8 +59,9 @@ async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | null } 
   }
   const pessoa = await pessoaDaChave(ctx.supabase, ctx.organizationId, ctx.apiTokenId);
   if (pessoa) return { nome: pessoa.nome };
-  // Chave pessoal sem o vínculo `pessoa:` (ele muda o padrão da fila comercial do dono): vale só com a
-  // concessão individual de meta_templates:write, gravada por lab/catalogo/vinculo_pessoa.py; aparece o nome da chave.
+  // Chave pessoal sem nenhum `pessoa:` (o vínculo muda o padrão da fila comercial do dono): vale só com a concessão
+  // individual de meta_templates:write, gravada por lab/catalogo/vinculo_pessoa.py; aparece o nome da chave. Vínculo
+  // recusado acima (pessoa inativa, dois vínculos) continua recusado: a concessão não o recupera.
   const { data: chave } = await ctx.supabase
     .from("api_tokens")
     .select("name, scopes")
@@ -69,7 +70,8 @@ async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | null } 
     .is("revoked_at", null)
     .maybeSingle();
   const escopos: unknown[] = Array.isArray(chave?.scopes) ? chave.scopes : [];
-  if (escopos.includes(ESCOPO_CRIAR_MODELO_META) && !escopos.includes("actor:ai_agent") && !escopos.includes("role:ai_operator")) {
+  const temVinculo = escopos.some((e) => typeof e === "string" && e.startsWith("pessoa:"));
+  if (!temVinculo && escopos.includes(ESCOPO_CRIAR_MODELO_META) && !escopos.includes("actor:ai_agent") && !escopos.includes("role:ai_operator")) {
     return { nome: typeof chave?.name === "string" ? chave.name : null };
   }
   return recusa(

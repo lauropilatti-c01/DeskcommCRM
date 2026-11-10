@@ -116,6 +116,7 @@ describe("permissão das ferramentas de modelos da Meta", () => {
     ["sem a concessão", ["mcp:read", "mcp:write", "role:admin"]],
     ["chave de agente com a concessão", ["mcp:read", "actor:ai_agent", ESCOPO_CRIAR_MODELO_META]],
     ["operador com a concessão", ["mcp:read", "role:ai_operator", ESCOPO_CRIAR_MODELO_META]],
+    ["e vínculo pessoa: recusado (pessoa inativa) com a concessão", ["mcp:read", "pessoa:55555555-5555-4555-8555-555555555555", ESCOPO_CRIAR_MODELO_META]],
   ])("chave sem vínculo %s: recusa sem tocar na Meta", async (_n, scopes) => {
     pessoaDaChave.mockResolvedValue(null);
     chaveDaSessao = { name: "CRM - Outra", scopes };
