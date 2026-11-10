@@ -7402,6 +7402,7 @@ export const DICIONARIO: Traducoes = {
     es: "La integración puede enviar en nombre de un asesor",
   },
   "Ler o log de auditoria": { es: "Leer el registro de auditoría" },
+  "Criar modelos de mensagem da Meta (WhatsApp oficial) e enviá-los para aprovação. Não envia mensagem a ninguém; exige chave ligada a uma pessoa": { es: "Crear plantillas de mensaje de Meta (WhatsApp oficial) y enviarlas a aprobación. No envía mensajes a nadie; requiere una clave vinculada a una persona" },
   // ─── Configurações: Distribuição de atendimento ───
   "Distribuição de atendimento salva.": { es: "Distribución de atención guardada." },
   "Não consegui salvar.": { es: "No pude guardar." },

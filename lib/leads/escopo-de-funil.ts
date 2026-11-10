@@ -156,6 +156,9 @@ export const ALVO_DE_FUNIL: Record<string, AlvoDeFunil> = {
   crm_create_webhook_source: "sem_funil",
   crm_set_webhook_source_active: "sem_funil",
   crm_set_automation_rule_active: "sem_funil",
+  // C01: cria modelo na conta da Meta, sem lead nem card. A barreira é outra: só pessoa (o handler
+  // recusa o agente), chave pessoal e escopo próprio `meta_templates:write`; não envia a ninguém.
+  crm_criar_modelo_meta: "sem_funil",
 };
 
 /**
