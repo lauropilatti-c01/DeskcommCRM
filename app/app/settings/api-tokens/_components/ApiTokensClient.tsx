@@ -69,6 +69,8 @@ const SCOPES: { id: string; label: string }[] = [
   // #1613: sem esta linha o escopo existia na rota e ninguém conseguia concedê-lo.
   { id: "messages:on_behalf", label: "Integração pode enviar em nome de um atendente" },
   { id: "audit:read", label: "Ler o log de auditoria" },
+  // C01: escopo próprio para criar modelo na Meta (lib/mcp/tools/modelos-meta.ts); `mcp:write` não dá isto.
+  { id: "meta_templates:write", label: "Criar modelos de mensagem da Meta (WhatsApp oficial) e enviá-los para aprovação. Não envia mensagem a ninguém; exige chave ligada a uma pessoa" },
 ];
 
 export function ApiTokensClient() {

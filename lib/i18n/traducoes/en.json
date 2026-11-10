@@ -3853,6 +3853,7 @@
   "Enviar mensagens": "Send messages",
   "Integração pode enviar em nome de um atendente": "Integration can send on behalf of an agent",
   "Ler o log de auditoria": "Read the audit log",
+  "Criar modelos de mensagem da Meta (WhatsApp oficial) e enviá-los para aprovação. Não envia mensagem a ninguém; exige chave ligada a uma pessoa": "Create Meta message templates (official WhatsApp) and submit them for approval. Sends no message to anyone; requires a key linked to a person",
   "Distribuição de atendimento salva.": "Support distribution saved.",
   "Não consegui salvar.": "Couldn't save.",
   "Quem recebe o cliente novo": "Who receives the new client",

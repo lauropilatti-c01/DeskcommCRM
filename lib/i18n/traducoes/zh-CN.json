@@ -2539,6 +2539,7 @@
   "Ler mensagens": "读取消息",
   "Enviar mensagens": "发送消息",
   "Ler o log de auditoria": "读取审计日志",
+  "Criar modelos de mensagem da Meta (WhatsApp oficial) e enviá-los para aprovação. Não envia mensagem a ninguém; exige chave ligada a uma pessoa": "创建 Meta 消息模板（官方 WhatsApp）并提交审核。不会向任何人发送消息；需要绑定到个人的密钥",
   "Distribuição de atendimento salva.": "客户接待分配已保存。",
   "Não consegui salvar.": "无法保存。",
   "Quem recebe o cliente novo": "谁接收新客户",
