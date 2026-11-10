@@ -435,6 +435,13 @@ describe("comIdempotencia", () => {
     expect(desfecho).toEqual({ tipo: "executou", resposta: { id: "t1" }, status: 201 });
   });
 
+  it("reserva obrigatória: erro de transporte não executa o efeito", async () => {
+    const d = duble({ erroNoInsert: { code: "08006" } });
+    const executar = vi.fn(async () => ({ resposta: { id: "t1" }, status: 201 }));
+    await expect(comIdempotencia({ ...entrada(d, executar), exigirReserva: true })).rejects.toThrow("reservar");
+    expect(executar).not.toHaveBeenCalled();
+  });
+
   it("(12) efeito que LANÇA libera a chave: o erro propaga e a retentativa executa", async () => {
     // O contrato de quem chama (`message-templates/route.ts`) é que falha
     // propaga sem deixar rastro. Com a reserva viva, a retentativa com a

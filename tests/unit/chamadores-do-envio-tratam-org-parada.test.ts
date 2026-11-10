@@ -17,6 +17,7 @@ import { arquivosDeCodigo, caminhoRelativo } from "./helpers/varrer-codigo";
 const TRATA = "trata";
 
 const CHAMADORES: Record<string, string> = {
+  "lib/mcp/tools/enviar-modelo-meta.ts": "MCP humano: erro do handler gera recibo incerto sem retentativa automática; token da organização parada é recusado pelo servidor antes",
   "app/api/v1/cron/agenda-reminder/route.ts": TRATA, // tests/unit/lembrete-pula-org-parada.test.ts
   "app/api/v1/cron/task-reminder/route.ts": TRATA, // app/api/v1/cron/task-reminder/route.test.ts (OrgNaoOperanteError no catch do WhatsApp)
   "lib/campanhas/rodada.ts": TRATA, // registrarExcecaoDoEnvio, tests/unit/suspensao-nao-dispara-campanha.test.ts

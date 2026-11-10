@@ -1057,6 +1057,7 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       const fronteiraJaConferida = mesmaFronteira(currentExecutionBoundary(), ctx.serviceBoundary ?? null);
       const operacaoJaConferida = mesmaOperacao(currentExecutionAgentOperation(), ctx.agentOperation);
       const checkBoundary = async () => {
+        await ctx.beforeExternalSend?.();
         await guardServiceEffect(conexaoDoAcompanhamentoC01());
         await guardAgendaEffect(conexaoDoAcompanhamentoC01());
         if (ctx.prospectingDelivery) await assertProspectingDelivery(supabase, ctx.prospectingDelivery);

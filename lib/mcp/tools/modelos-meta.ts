@@ -52,7 +52,7 @@ type Recusa = { recusa: string; mensagem: string; nenhum_envio_realizado: true }
 const recusa = (codigo: string, mensagem: string): Recusa => ({ recusa: codigo, mensagem, nenhum_envio_realizado: true });
 
 /** Só pessoa, com a chave ligada a ela. Devolve a pessoa ou a recusa pronta. */
-async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | null } | Recusa> {
+export async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | null } | Recusa> {
   // `requiresRole` não separa: o agente (ai_operator) fica acima de agent.
   if (ctx.actor.type === "ai_agent" || ctx.role === "ai_operator") {
     return recusa("so_pessoa", "Modelos da Meta são das atendentes, pelo Claude delas. O agente de atendimento não os usa.");

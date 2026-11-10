@@ -7,6 +7,12 @@ import { declararTools } from "./tipos";
 
 export const TOOLS_MODELOS_META = declararTools([
   {
+    name: "crm_enviar_modelo_meta", category: "write",
+    rotulo: "Enviar um modelo aprovado com prévia e confirmação",
+    explicacao: "Mostra a mensagem inteira e o destinatário. Depois da confirmação específica, envia um modelo de texto aprovado pelo Deskcomm e devolve o recibo da conversa.",
+    oQueToca: "Conversa e envio pelo WhatsApp oficial", risco: "atencao", pacotes: ["organizar"], apenasHumano: true,
+  },
+  {
     name: "crm_listar_modelos_meta",
     category: "read",
     rotulo: "Ver os modelos de mensagem aprovados pela Meta",

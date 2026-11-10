@@ -181,6 +181,10 @@ export type EntradaDaIdempotencia<T> = {
   executar: () => Promise<{ resposta: T; status: number }>;
   /** Relógio injetado — o repo testa janela de tempo assim, não com sleep. */
   agora?: () => Date;
+  /** Efeito externo incerto pode exigir retenção maior; padrão permanece 60s. */
+  reservaMs?: number;
+  /** Envio confirmado exige reserva e recibo; consumidores antigos mantêm seu contrato. */
+  exigirReserva?: boolean;
 };
 
 /** As colunas que a linha precisa devolver; nenhuma consulta pede menos que isto. */
@@ -227,7 +231,7 @@ export async function comIdempotencia<T>(
   const anterior = await lerLinha(true);
   if (anterior) return classificar(anterior);
 
-  const expiraEm = new Date(agora().getTime() + JANELA_DA_RESERVA_MS).toISOString();
+  const expiraEm = new Date(agora().getTime() + (entrada.reservaMs ?? JANELA_DA_RESERVA_MS)).toISOString();
   const { error: erroDaReserva } = await db.from("idempotency_keys").insert({
     organization_id: organizationId,
     key: chave,
@@ -237,6 +241,8 @@ export async function comIdempotencia<T>(
     response_body: null,
     expires_at: expiraEm,
   });
+
+  if (entrada.exigirReserva && erroDaReserva && erroDaReserva.code !== "23505") throw new Error("Não foi possível reservar a operação; nenhum efeito iniciado.");
 
   // 23505: alguém passou pela leitura e reservou a chave primeiro. É o índice
   // único fazendo o trabalho dele — esta requisição NÃO executa o efeito.
@@ -292,7 +298,7 @@ export async function comIdempotencia<T>(
   // com esta chave vai ler (por 24h) em vez de reexecutar. O filtro por
   // `request_hash` é o que impede uma requisição de gravar o recibo de outra
   // operação — inclusive depois de uma retomada.
-  await db
+  const { error: erroDoRecibo } = await db
     .from("idempotency_keys")
     .update({
       status_code: status,
@@ -303,6 +309,8 @@ export async function comIdempotencia<T>(
     .eq("key", chave)
     .eq("endpoint", endpoint)
     .eq("request_hash", hashDaColuna(hash));
+
+  if (entrada.exigirReserva && erroDoRecibo) throw new Error("Não foi possível salvar o recibo; a operação pode ter ocorrido. Não repita com outra chave.");
 
   return { tipo: "executou", resposta, status };
 }

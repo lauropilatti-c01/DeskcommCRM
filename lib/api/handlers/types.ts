@@ -73,6 +73,8 @@ export type Actor =
   | { type: "webhook_source"; id: string; textoEscritoPelaIA?: true };
 
 export interface HandlerCtx {
+  /** Conferência interna de uma prévia confirmada; nunca vem do body público. */
+  beforeExternalSend?: () => Promise<void>;
   /** Intenção semântica validada pelo gancho; nunca aceita no body/metadata da API. */
   c01Origin?: OrigemC01;
   prospectingDelivery?: ProspectingDelivery;

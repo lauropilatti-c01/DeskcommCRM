@@ -125,6 +125,7 @@ const ESCRITA_QUE_E_TRABALHO_DE_ATENDENTE: ReadonlyArray<string> = [
   "crm_create_conversation_draft",
   // C01: atendente cria modelo da Meta pelo Claude dela (escopo próprio, chave pessoal; não envia a cliente).
   "crm_criar_modelo_meta",
+  "crm_enviar_modelo_meta",
 ];
 
 /**
@@ -135,6 +136,7 @@ const ESCRITA_QUE_E_TRABALHO_DE_ATENDENTE: ReadonlyArray<string> = [
 const SO_PESSOA_PELO_HANDLER: Record<string, string> = {
   crm_comercial_consultar: "catálogo das atendentes: fila e conversas de todos os leads; o handler recusa ai_agent/ai_operator",
   crm_listar_modelos_meta: "modelos da Meta pelas atendentes, chave pessoal; o handler recusa ai_agent/ai_operator",
+  crm_enviar_modelo_meta: "envio individual confirmado pelas atendentes; o handler recusa ai_agent/ai_operator",
   crm_criar_modelo_meta: "criar modelo na Meta pelas atendentes, chave pessoal; o handler recusa ai_agent/ai_operator",
 };
 

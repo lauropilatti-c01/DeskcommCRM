@@ -202,4 +202,19 @@ describe("envio por token respeita a janela de 24h", () => {
     expect(capturas.inserts.messages).toHaveLength(1);
     expect((msg as { status: string }).status).not.toBe("failed");
   });
+  it("confirmação interna revogada impede o POST externo do template", async () => {
+    metaAceita();
+    const { supabase } = criarDubleDoHandler({
+      conversation: conversa({ lastInboundAt: horasAtras(48) }),
+      templateRow: { name: "pedido_confirmado", language: "pt_BR", status: "APPROVED", contract_hash: "h", components: [{ type: "BODY", text: "Olá {{1}}" }] },
+    });
+    const conferir = vi.fn(async () => { throw new Error("prévia mudou"); });
+    const msg = await sendMessageHandler(supabase, { ...ctxToken, beforeExternalSend: conferir }, {
+      conversation_id: CONV, type: "template", template_name: "pedido_confirmado", template_language: "pt_BR", template_values: { "1": "Teste" }, body: "Olá Teste",
+    });
+    expect(conferir).toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(msg.status).toBe("failed");
+  });
+
 });
