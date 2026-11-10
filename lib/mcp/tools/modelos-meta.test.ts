@@ -28,6 +28,8 @@ function ctx(espelho: Espelho, linhas: unknown[] = [], ator: McpContext["actor"]
   const q: Record<string, unknown> = {};
   for (const m of ["select", "order", "limit"]) q[m] = () => q;
   q.eq = (c: string, v: unknown) => (espelho.filtros.push([c, v]), q);
+  q.is = (c: string, v: unknown) => (espelho.filtros.push([c, v]), q);
+  q.maybeSingle = async () => ({ data: chaveDaSessao, error: null });
   q.ilike = (c: string, v: unknown) => (espelho.filtros.push([c, v]), q);
   q.then = (ok: (v: unknown) => void) => ok({ data: linhas, error: null });
   return {
@@ -57,10 +59,12 @@ const ENTRADA = {
 const resposta = (status: number, body: unknown) =>
   ({ ok: status >= 200 && status < 300, status, json: async () => body }) as unknown as Response;
 
+let chaveDaSessao: unknown = null;
 let chamadas: Array<{ url: string; init?: RequestInit }>;
 let respostas: Response[];
 beforeEach(() => {
   pessoaDaChave.mockReset().mockResolvedValue({ user_id: "u-1", nome: "Atendente Teste" });
+  chaveDaSessao = null;
   chamadas = [];
   respostas = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -93,6 +97,29 @@ describe("permissão das ferramentas de modelos da Meta", () => {
 
   it("chave sem vínculo com pessoa não cria nem consulta", async () => {
     pessoaDaChave.mockResolvedValue(null);
+    expect(await crmCriarModeloMeta.handler(ENTRADA, ctx(novoEspelho()))).toMatchObject({ recusa: "chave_sem_pessoa" });
+    expect(chamadas).toHaveLength(0);
+  });
+
+  it("chave pessoal sem vínculo, com a concessão individual: prévia e lista com o nome da chave", async () => {
+    pessoaDaChave.mockResolvedValue(null);
+    chaveDaSessao = { name: "CRM - Dono", scopes: ["mcp:read", "mcp:write", "role:admin", ESCOPO_CRIAR_MODELO_META] };
+    const e = novoEspelho();
+    const r: any = await crmCriarModeloMeta.handler(ENTRADA, ctx(e));
+    expect(r).toMatchObject({ pessoa: "CRM - Dono", etapa: "previa", nenhum_envio_realizado: true });
+    expect(e.filtros).toEqual(expect.arrayContaining([["id", TOKEN], ["organization_id", ORG], ["revoked_at", null]]));
+    expect(await crmListarModelosMeta.handler({ conferir_na_meta: false, idioma: "pt_BR", limite: 50 }, ctx(novoEspelho()))).toMatchObject({ pessoa: "CRM - Dono" });
+    expect(posts()).toHaveLength(0);
+  });
+
+  it.each([
+    ["sem a concessão", ["mcp:read", "mcp:write", "role:admin"]],
+    ["chave de agente com a concessão", ["mcp:read", "actor:ai_agent", ESCOPO_CRIAR_MODELO_META]],
+    ["operador com a concessão", ["mcp:read", "role:ai_operator", ESCOPO_CRIAR_MODELO_META]],
+  ])("chave sem vínculo %s: recusa sem tocar na Meta", async (_n, scopes) => {
+    pessoaDaChave.mockResolvedValue(null);
+    chaveDaSessao = { name: "CRM - Outra", scopes };
+    expect(await crmListarModelosMeta.handler({ conferir_na_meta: false, idioma: "pt_BR", limite: 50 }, ctx(novoEspelho()))).toMatchObject({ recusa: "chave_sem_pessoa" });
     expect(await crmCriarModeloMeta.handler(ENTRADA, ctx(novoEspelho()))).toMatchObject({ recusa: "chave_sem_pessoa" });
     expect(chamadas).toHaveLength(0);
   });

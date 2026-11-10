@@ -58,13 +58,24 @@ async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | null } 
     return recusa("so_pessoa", "Modelos da Meta são das atendentes, pelo Claude delas. O agente de atendimento não os usa.");
   }
   const pessoa = await pessoaDaChave(ctx.supabase, ctx.organizationId, ctx.apiTokenId);
-  if (!pessoa) {
-    return recusa(
-      "chave_sem_pessoa",
-      "Esta chave não está ligada a uma pessoa da equipe. Peça ao administrador uma chave pessoal.",
-    );
+  if (pessoa) return { nome: pessoa.nome };
+  // Chave pessoal sem o vínculo `pessoa:` (ele muda o padrão da fila comercial do dono): vale só com a
+  // concessão individual de meta_templates:write, gravada por lab/catalogo/vinculo_pessoa.py; aparece o nome da chave.
+  const { data: chave } = await ctx.supabase
+    .from("api_tokens")
+    .select("name, scopes")
+    .eq("organization_id", ctx.organizationId)
+    .eq("id", ctx.apiTokenId)
+    .is("revoked_at", null)
+    .maybeSingle();
+  const escopos: unknown[] = Array.isArray(chave?.scopes) ? chave.scopes : [];
+  if (escopos.includes(ESCOPO_CRIAR_MODELO_META) && !escopos.includes("actor:ai_agent") && !escopos.includes("role:ai_operator")) {
+    return { nome: typeof chave?.name === "string" ? chave.name : null };
   }
-  return { nome: pessoa.nome };
+  return recusa(
+    "chave_sem_pessoa",
+    "Esta chave não está ligada a uma pessoa da equipe nem tem a permissão de modelos. Peça ao administrador.",
+  );
 }
 
 async function contaOuRecusa(ctx: McpContext): Promise<ContaMeta | Recusa> {
