@@ -9,20 +9,24 @@
  * (429 `over_request_rate_limit`). Quem caía nessa recusa era tratado como
  * deslogado.
  *
- * Aqui, renovações com o MESMO refresh token, em voo ou concluídas há menos de
- * `JANELA_MS`, dividem uma só chamada: cada pedido recebe uma cópia da mesma
- * resposta. Dentro do reuso de 10 s do Supabase, essa resposta é a mesma que
- * cada pedido receberia sozinho, então nada muda na autenticação, na rotação
- * nem nos cookies.
- * - A chave é o SHA-256 do token, nunca o token.
+ * Aqui, renovações com o MESMO refresh token, em voo ou com resposta de
+ * sucesso recebida há menos de `JANELA_MS`, dividem uma só chamada: cada pedido
+ * recebe uma cópia da mesma resposta. O SDK continua validando a sessão com
+ * `/user` em cada pedido.
+ * - A janela conta do fim da resposta, não da rotação no Supabase (reuso de
+ *   10 s lá).
+ * - É prazo de uso, não de permanência: a entrada vencida sai da memória na
+ *   próxima renovação.
+ * - A chave é o SHA-256 do token, nunca o token; a resposta guardada contém
+ *   tokens, só na memória do processo.
  * - Resposta de erro não fica guardada depois que a chamada termina.
  * - Qualquer outro pedido passa intacto.
- * - O estado fica em `globalThis` para o `proxy.ts` e as rotas do mesmo
- *   processo dividirem o cache.
+ * - O estado fica em `globalThis`, então o `proxy.ts` e as rotas do mesmo
+ *   processo dividem o cache. Outro processo tem o seu.
  */
 
 const JANELA_MS = 5_000; // abaixo dos 10 s de reuso do refresh token no Supabase
-const CHAVE = Symbol.for("deskcomm.c01.renovacaoUnica");
+const CHAVE = Symbol.for("c01.supabase.renovacaoUnica");
 
 type Copia = { status: number; statusText: string; headers: [string, string][]; corpo: ArrayBuffer };
 type Entrada = { resposta: Promise<Copia>; ate: number | null }; // null = ainda em voo

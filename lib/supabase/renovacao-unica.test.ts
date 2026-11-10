@@ -18,7 +18,7 @@ const transporte = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
 }) as unknown as typeof fetch;
 
 beforeEach(() => {
-  delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("deskcomm.c01.renovacaoUnica")];
+  delete (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("c01.supabase.renovacaoUnica")];
   chamadas = [];
   let n = 0;
   responder = () => Response.json({ access_token: `novo-${++n}`, refresh_token: "r2" });
@@ -88,7 +88,7 @@ describe("renovacaoUnica", () => {
   it("a chave guardada não é o token", async () => {
     const f = renovacaoUnica(transporte);
     await f(RENOVAR, post(corpo("segredo-do-token")));
-    const mapa = (globalThis as unknown as Record<symbol, Map<string, unknown> | undefined>)[Symbol.for("deskcomm.c01.renovacaoUnica")];
+    const mapa = (globalThis as unknown as Record<symbol, Map<string, unknown> | undefined>)[Symbol.for("c01.supabase.renovacaoUnica")];
     expect(mapa?.size).toBe(1);
     expect([...(mapa?.keys() ?? [])].some((k) => k.includes("segredo-do-token"))).toBe(false);
   });

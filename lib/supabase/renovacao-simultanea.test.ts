@@ -18,12 +18,24 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type * as Ssr from "@supabase/ssr";
+
 import { createClient } from "./server";
 
 const V = vi.hoisted(() => ({
   PUBLICA: "https://abcxyz.supabase.co",
-  COOKIE: "sb-deskcomm-auth",
+  cookie: "",
 }));
+
+// O nome do cookie de sessão vem do próprio server.ts, lido quando ele cria o cliente.
+vi.mock("@supabase/ssr", async (importOriginal) => {
+  const real = await importOriginal<typeof Ssr>();
+  const createServerClient = (...args: Parameters<typeof real.createServerClient>) => {
+    V.cookie = args[2].cookieOptions?.name ?? "";
+    return real.createServerClient(...args);
+  };
+  return { ...real, createServerClient: createServerClient as typeof real.createServerClient };
+});
 
 vi.mock("@/lib/env", () => ({
   env: {
@@ -44,7 +56,7 @@ const agora = () => Math.floor(Date.now() / 1000);
 const usuario = { id: "u-1", aud: "authenticated", role: "authenticated", email: "pessoa@exemplo.com" };
 
 /** O que o @supabase/ssr grava no cookie: `base64-` + JSON da sessão em base64url. */
-function cookieDeSessaoVencida() {
+function sessaoVencida() {
   const venceu = agora() - 60;
   const sessao = {
     access_token: jwt(venceu),
@@ -54,19 +66,19 @@ function cookieDeSessaoVencida() {
     refresh_token: "refresh-antigo",
     user: usuario,
   };
-  return [{ name: V.COOKIE, value: `base64-${b64url(JSON.stringify(sessao))}` }];
+  return `base64-${b64url(JSON.stringify(sessao))}`;
 }
 
-let cookies = cookieDeSessaoVencida();
+let sessao = sessaoVencida();
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ getAll: () => cookies, set: () => {}, delete: () => {} }),
+  cookies: async () => ({ getAll: () => [{ name: V.cookie, value: sessao }], set: () => {}, delete: () => {} }),
 }));
 
 const renovacoes: string[] = [];
 const fetchOriginal = globalThis.fetch;
 
 beforeEach(() => {
-  cookies = cookieDeSessaoVencida();
+  sessao = sessaoVencida();
   renovacoes.length = 0;
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -98,6 +110,7 @@ describe("renovação de sessão com pedidos simultâneos (auth-429)", () => {
       Array.from({ length: 40 }, async () => (await createClient()).auth.getUser()),
     );
 
+    expect(V.cookie).not.toBe("");
     expect(respostas.every((r) => r.data.user?.id === "u-1" && !r.error)).toBe(true);
     expect(renovacoes.every((corpo) => corpo.includes("refresh-antigo"))).toBe(true);
     expect(renovacoes.length).toBeLessThanOrEqual(2);
