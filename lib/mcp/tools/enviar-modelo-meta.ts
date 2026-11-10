@@ -51,6 +51,7 @@ type Recibo = {
   message_id?: string;
   external_id?: string | null;
   sent_at?: string;
+  nenhum_envio_realizado?: boolean;
 };
 type Modelo = {
   name: string;
@@ -224,7 +225,7 @@ export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
   inputSchema: inputShape,
   category: "write",
   requiresRole: "agent",
-  requiresScope: "messages:write",
+  requiresScope: "meta_templates:send",
   redigirParaAuditoria: (args) => ({
     conversation_id: args.conversation_id,
     nome: args.nome,
@@ -244,12 +245,17 @@ export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
       .eq("id", ctx.apiTokenId)
       .is("revoked_at", null)
       .maybeSingle();
-    if (error || !Array.isArray(chave?.scopes) || !chave.scopes.includes("messages:write"))
+    if (
+      error ||
+      !Array.isArray(chave?.scopes) ||
+      !chave.scopes.includes("messages:write") ||
+      !chave.scopes.includes("meta_templates:send")
+    )
       return recusar(
         "sem_permissao_envio",
         "Esta chave não tem permissão de envio. A permissão de criar modelos, sozinha, não permite enviar mensagens.",
       );
-    const quem = await pessoaOuRecusa(ctx);
+    const quem = await pessoaOuRecusa(ctx, "meta_templates:send");
     if ("recusa" in quem) return quem;
     const p = await preparar(input, ctx);
     if ("recusa" in p) return p;
@@ -264,7 +270,8 @@ export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
       categoria: p.modelo.category,
     };
     const janela = Math.floor(Date.now() / JANELA_MS);
-    const codigo = (j: number) => codigoDaPrevia(base, rascunho, [p.snapshot], j);
+    const codigo = (j: number) =>
+      codigoDaPrevia(base, rascunho, [p.snapshot], j, "c01:modelo-meta:envio:v1");
     if (!input.confirmar)
       return {
         etapa: "previa",
@@ -308,6 +315,8 @@ export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
       reservaMs: TTL_MS,
       exigirReserva: true,
       executar: async () => {
+        let antesDoEnvio = true;
+        let previaRecusada = false;
         try {
           const ritmo = await depsDoRitmo(createAdminClient());
           const segurado = await segurarEnvioPorToken(ritmo, {
@@ -315,21 +324,25 @@ export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
             conversationId: input.conversation_id,
             requestId: ctx.requestId,
           });
+          antesDoEnvio = false;
           const message = await sendMessageHandler(
             ctx.supabase,
             {
               organization_id: ctx.organizationId,
               actor: ctx.actor,
               requestId: ctx.requestId,
+              immediateOnly: true,
               beforeExternalSend: async () => {
                 const atual = await preparar(input, ctx);
                 if (
                   "recusa" in atual ||
                   JSON.stringify(atual.snapshot) !== JSON.stringify(p.snapshot)
-                )
+                ) {
+                  previaRecusada = true;
                   throw new Error(
                     "A conversa ou o modelo mudou depois da confirmação; envio interrompido.",
                   );
+                }
               },
             },
             {
@@ -360,10 +373,13 @@ export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
           return {
             resposta: {
               etapa: "recibo",
-              status: "incerto",
+              status: antesDoEnvio || previaRecusada ? "recusado" : "incerto",
+              ...(antesDoEnvio || previaRecusada ? { nenhum_envio_realizado: true } : {}),
               conversation_id: input.conversation_id,
               orientacao:
-                "Não repita com outra chave. Confira a conversa e o recibo antes de qualquer nova tentativa.",
+                antesDoEnvio || previaRecusada
+                  ? "Nenhuma mensagem foi enviada: a conferência anterior ao envio recusou a operação. Prepare uma nova prévia depois de resolver a causa."
+                  : "Não repita com outra chave. Confira a conversa e o recibo antes de qualquer nova tentativa.",
             },
             status: 202,
           };

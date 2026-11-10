@@ -217,4 +217,32 @@ describe("envio por token respeita a janela de 24h", () => {
     expect(msg.status).toBe("failed");
   });
 
+  it("envio confirmado imediato não entra na fila com sessão desconectada", async () => {
+    metaAceita();
+    const c = conversa({ lastInboundAt: horasAtras(1) });
+    c.channel_sessions.status = "STOPPED";
+    const { supabase, capturas } = criarDubleDoHandler({ conversation: c });
+    const msg = await sendMessageHandler(supabase, { ...ctxToken, immediateOnly: true }, texto());
+    expect(fetch).not.toHaveBeenCalled();
+    expect(msg.status).toBe("failed");
+    expect(capturas.inserts.messages![0]).toMatchObject({ status: "sending" });
+    expect(capturas.patches.messages!.some((p) => p.status === "queued")).toBe(false);
+  });
+  it("envio confirmado imediato sem configuração não deixa fila para depois", async () => {
+    const { supabase, capturas } = criarDubleDoHandler({ conversation: conversa({ provider: "waha" }) });
+    const msg = await sendMessageHandler(supabase, { ...ctxToken, immediateOnly: true }, texto());
+    expect(msg.status).toBe("failed");
+    expect(capturas.inserts.messages![0]).toMatchObject({ status: "sending" });
+  });
+
+  it("credencial indisponível descoberta pelo transporte não deixa envio imediato em fila", async () => {
+    metaAceita();
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("meta_not_configured"));
+    const { supabase, capturas } = criarDubleDoHandler({ conversation: conversa({ lastInboundAt: horasAtras(1) }) });
+    const msg = await sendMessageHandler(supabase, { ...ctxToken, immediateOnly: true }, texto());
+    expect(msg.status).toBe("failed");
+    expect(capturas.inserts.messages![0]).toMatchObject({ status: "sending" });
+    expect(capturas.patches.messages!.some((p) => p.status === "queued")).toBe(false);
+  });
+
 });

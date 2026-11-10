@@ -52,7 +52,7 @@ type Recusa = { recusa: string; mensagem: string; nenhum_envio_realizado: true }
 const recusa = (codigo: string, mensagem: string): Recusa => ({ recusa: codigo, mensagem, nenhum_envio_realizado: true });
 
 /** Só pessoa, com a chave ligada a ela. Devolve a pessoa ou a recusa pronta. */
-export async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | null } | Recusa> {
+export async function pessoaOuRecusa(ctx: McpContext, concessao: "meta_templates:write" | "meta_templates:send" = ESCOPO_CRIAR_MODELO_META): Promise<{ nome: string | null } | Recusa> {
   // `requiresRole` não separa: o agente (ai_operator) fica acima de agent.
   if (ctx.actor.type === "ai_agent" || ctx.role === "ai_operator") {
     return recusa("so_pessoa", "Modelos da Meta são das atendentes, pelo Claude delas. O agente de atendimento não os usa.");
@@ -60,7 +60,7 @@ export async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | 
   const pessoa = await pessoaDaChave(ctx.supabase, ctx.organizationId, ctx.apiTokenId);
   if (pessoa) return { nome: pessoa.nome };
   // Chave pessoal sem nenhum `pessoa:` (o vínculo muda o padrão da fila comercial do dono): vale só com a concessão
-  // individual de meta_templates:write, gravada por lab/catalogo/vinculo_pessoa.py; aparece o nome da chave. Vínculo
+  // individual da operação (criar ou enviar), gravada pelo roteiro; aparece o nome da chave. Vínculo
   // recusado acima (pessoa inativa, dois vínculos) continua recusado: a concessão não o recupera.
   const { data: chave } = await ctx.supabase
     .from("api_tokens")
@@ -71,7 +71,7 @@ export async function pessoaOuRecusa(ctx: McpContext): Promise<{ nome: string | 
     .maybeSingle();
   const escopos: unknown[] = Array.isArray(chave?.scopes) ? chave.scopes : [];
   const temVinculo = escopos.some((e) => typeof e === "string" && e.startsWith("pessoa:"));
-  if (!temVinculo && escopos.includes(ESCOPO_CRIAR_MODELO_META) && !escopos.includes("actor:ai_agent") && !escopos.includes("role:ai_operator")) {
+  if (!temVinculo && escopos.includes(concessao) && !escopos.includes("actor:ai_agent") && !escopos.includes("role:ai_operator")) {
     return { nome: typeof chave?.name === "string" ? chave.name : null };
   }
   return recusa(
@@ -162,10 +162,11 @@ export function codigoDaPrevia(
   r: Pick<RascunhoDeTexto, "nome" | "idioma" | "categoria">,
   componentes: unknown[],
   janela: number,
+  dominio = "c01:modelo-meta:previa:v1",
 ): string {
   return createHmac("sha256", segredo())
     .update(
-      JSON.stringify(["c01:modelo-meta:previa:v1", base.organizationId, base.apiTokenId, base.wabaId, r.nome, r.idioma, r.categoria, componentes, janela]),
+      JSON.stringify([dominio, base.organizationId, base.apiTokenId, base.wabaId, r.nome, r.idioma, r.categoria, componentes, janela]),
     )
     .digest("hex")
     .slice(0, 16)

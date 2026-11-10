@@ -4,6 +4,7 @@ import { z } from "zod";
 import { CHANNEL_PROVIDER_META } from "@/lib/channels/capabilities";
 const envio = vi.fn();
 const pessoa = vi.fn();
+const segurar = vi.fn();
 vi.mock("@/app/api/v1/messages/_handler", () => ({
   sendMessageHandler: (...args: any[]) => envio(...args),
 }));
@@ -13,10 +14,11 @@ vi.mock("@/lib/comercial-operacoes/consultas", () => ({
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
 vi.mock("@/lib/messaging/ritmo-do-envio-por-token", () => ({
   depsDoRitmo: async () => ({}),
-  segurarEnvioPorToken: async () => ({}),
+  segurarEnvioPorToken: (...args: any[]) => segurar(...args),
   registrarEnvioPorToken: async () => {},
 }));
 import * as modelos from "./enviar-modelo-meta";
+import { codigoDaPrevia } from "./modelos-meta";
 import type { McpContext } from "../types";
 const ORG = "22222222-2222-4222-8222-222222222222",
   CONV = "33333333-3333-4333-8333-333333333333",
@@ -69,7 +71,7 @@ function banco() {
         id: TOKEN,
         organization_id: ORG,
         name: "Atendente Teste",
-        scopes: ["mcp:read", "messages:write", "pessoa:teste"],
+        scopes: ["mcp:read", "messages:write", "meta_templates:send", "pessoa:teste"],
         revoked_at: null,
       },
     ],
@@ -163,6 +165,7 @@ beforeEach(() => {
     supabase: b.db,
   } as any;
   pessoa.mockReset().mockResolvedValue({ nome: "Atendente Teste", user_id: "pessoa" });
+  segurar.mockReset().mockResolvedValue({});
   envio.mockReset().mockImplementation(async (_db, context) => {
     await context.beforeExternalSend?.();
     return { id: "msg1", status: "sent", external_id: "wamid1", sent_at: "2026-11-10T10:00:00Z" };
@@ -260,8 +263,8 @@ describe("envio humano de modelo pelo MCP", () => {
       throw Error("não deveria alcançar");
     });
     const r = await chamar(args);
-    expect(r).toMatchObject({ etapa: "recibo", status: "incerto" });
-    expect(r.orientacao).toMatch(/não repita/i);
+    expect(r).toMatchObject({ etapa: "recibo", status: "recusado", nenhum_envio_realizado: true });
+    expect(r.orientacao).toMatch(/nenhuma mensagem/i);
   });
   it("duas confirmações simultâneas reservam antes do envio", async () => {
     const args = await confirmar();
@@ -360,7 +363,7 @@ describe("envio humano de modelo pelo MCP", () => {
     expect(envio).not.toHaveBeenCalled();
   });
   it("envio exige messages:write; mcp:write genérico não substitui", async () => {
-    expect(tool().requiresScope).toBe("messages:write");
+    expect(tool().requiresScope).toBe("meta_templates:send");
     b.tables.api_tokens![0].scopes = ["mcp:read", "mcp:write", "meta_templates:write"];
     expect(await chamar()).toMatchObject({ recusa: "sem_permissao_envio" });
     expect(envio).not.toHaveBeenCalled();
@@ -374,7 +377,43 @@ describe("envio humano de modelo pelo MCP", () => {
   it("messages:write sem identidade pessoal não envia", async () => {
     pessoa.mockResolvedValue(null);
     b.tables.api_tokens![0].scopes = ["mcp:read", "messages:write"];
-    expect(await chamar()).toMatchObject({ recusa: "chave_sem_pessoa" });
+    expect(await chamar()).toMatchObject({ recusa: "sem_permissao_envio" });
     expect(envio).not.toHaveBeenCalled();
+  });
+  it.each([true, false])(
+    "criar + messages:write não concede envio, vínculo=%s",
+    async (vinculada) => {
+      b.tables.api_tokens![0].scopes = [
+        "messages:write",
+        "meta_templates:write",
+        ...(vinculada ? ["pessoa:teste"] : []),
+      ];
+      if (!vinculada) pessoa.mockResolvedValue(null);
+      expect(await chamar()).toMatchObject({ recusa: "sem_permissao_envio" });
+      expect(envio).not.toHaveBeenCalled();
+    },
+  );
+  it("concessão específica sem vínculo pessoal usa envio, não criação", async () => {
+    pessoa.mockResolvedValue(null);
+    b.tables.api_tokens![0].scopes = ["messages:write", "meta_templates:send"];
+    expect(await chamar()).toMatchObject({ etapa: "previa", pessoa: "Atendente Teste" });
+  });
+  it("o handler recebe a proibição de fila", async () => {
+    await chamar(await confirmar());
+    expect(envio.mock.calls[0]![1].immediateOnly).toBe(true);
+  });
+
+  it("erro do ritmo antes do handler é recusa conhecida, não envio incerto", async () => {
+    const args = await confirmar();
+    segurar.mockRejectedValueOnce(new Error("ritmo indisponível"));
+    expect(await chamar(args)).toMatchObject({ status: "recusado", nenhum_envio_realizado: true });
+    expect(envio).not.toHaveBeenCalled();
+  });
+  it("assinatura da criação não equivale à assinatura de envio", () => {
+    const base = { organizationId: ORG, apiTokenId: TOKEN, wabaId: "conta" };
+    const r = { nome: "teste", idioma: "pt_BR", categoria: "UTILITY" as const };
+    expect(codigoDaPrevia(base, r, [], 123)).not.toBe(
+      codigoDaPrevia(base, r, [], 123, "c01:modelo-meta:envio:v1"),
+    );
   });
 });

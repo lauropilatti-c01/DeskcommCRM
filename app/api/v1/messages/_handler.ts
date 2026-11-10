@@ -872,7 +872,7 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
     contact_id: c.contact_id,
     type: input.type,
     direction: "outbound" as const,
-    status: "queued",
+    status: ctx.immediateOnly ? "sending" : "queued",
     body: input.body ?? null,
     media_url: input.media_url ?? null,
     media_mime: input.media_mime ?? null,
@@ -1012,6 +1012,13 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       .select(MSG_COLS)
       .maybeSingle();
     if (updated) message = updated as unknown as Message;
+  } else if (ctx.immediateOnly && (!adapter.isConfigured() || !c.channel_sessions || c.channel_sessions.status !== "WORKING")) {
+    const { data: updated, error } = await supabase.from("messages").update({
+      status: "failed", error_code: "confirmed_send_not_available",
+      error_message: "Envio confirmado exige canal disponível agora; nada ficou programado para depois.",
+    }).eq("organization_id", ctx.organization_id).eq("id", message.id).select(MSG_COLS).single();
+    if (error || !updated) throw new ApiError(500, "internal_error", undefined, ctx.requestId, "Não foi possível registrar a recusa do envio imediato.");
+    message = updated as unknown as Message;
   } else if (!adapter.isConfigured()) {
     const { data: updated } = await supabase
       .from("messages")
@@ -1326,7 +1333,7 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       // responder "não configurado" travaria em `queued` um canal que funciona.
       // Quem sabe é `send()`, que pode consultar o banco — então ele lança, e a
       // tradução do desfecho acontece aqui.
-      if (msg.startsWith(adapter.codes.notConfigured)) {
+      if (msg.startsWith(adapter.codes.notConfigured) && !ctx.immediateOnly) {
         const { data: emFila } = await supabase
           .from("messages")
           .update({

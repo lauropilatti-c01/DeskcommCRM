@@ -75,6 +75,8 @@ export type Actor =
 export interface HandlerCtx {
   /** Conferência interna de uma prévia confirmada; nunca vem do body público. */
   beforeExternalSend?: () => Promise<void>;
+  /** Origem com prévia confirmada: nunca enfileirar para envio posterior. Só contexto interno. */
+  immediateOnly?: true;
   /** Intenção semântica validada pelo gancho; nunca aceita no body/metadata da API. */
   c01Origin?: OrigemC01;
   prospectingDelivery?: ProspectingDelivery;
