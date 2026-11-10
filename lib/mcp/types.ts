@@ -59,9 +59,9 @@ export interface McpToolDefinition<TInput extends z.ZodRawShape = z.ZodRawShape>
   requiresRole: Role;
   /**
    * Scope obrigatório no `api_tokens.scopes` (ex: `mcp:read`, `mcp:write`).
-   * Ausência → -32002 forbidden.
+   * Ausência → -32002 forbidden. `meta_templates:write` (C01): criar modelo na Meta, fora de `mcp:write`.
    */
-  requiresScope: "mcp:read" | "mcp:write";
+  requiresScope: "mcp:read" | "mcp:write" | "meta_templates:write";
   /**
    * Atende token de empresa SUSPENSA (`McpAuthResult.orgSuspensa`). Só a
    * privacidade (LGPD nunca é bloqueada — decisão do dono, 30/09); a cerca

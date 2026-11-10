@@ -93,6 +93,7 @@ import {
 } from "./retencao";
 import { crmDraftProposal, crmPrepararProposta } from "./propostas";
 import { crmComercialConsultar } from "./comercial";
+import { crmCriarModeloMeta, crmListarModelosMeta } from "./modelos-meta";
 
 // Cast via `unknown` porque McpToolDefinition<TInput> nao e covariante
 // em TInput (handler usa TInput em posicao contravariante). Coletar
@@ -141,6 +142,7 @@ export const allTools: ReadonlyArray<McpToolDefinition> = [
   crmListFollowups,
   crmListAtRiskLeads,
   crmComercialConsultar,
+  crmListarModelosMeta,
   crmListAvailableAttendants,
   crmListHumanCases,
   crmGetHumanCase,
@@ -178,6 +180,7 @@ export const allTools: ReadonlyArray<McpToolDefinition> = [
   crmCloseHumanCase,
   crmResumeAiAttendance,
   crmDraftProposal,
+  crmCriarModeloMeta,
   // handoff (special)
   crmRequestHumanHandoff,
 ] as unknown as ReadonlyArray<McpToolDefinition>;
