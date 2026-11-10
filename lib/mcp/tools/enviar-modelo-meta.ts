@@ -217,7 +217,7 @@ async function preparar(input: Entrada, ctx: McpContext) {
 export const crmEnviarModeloMeta: McpToolDefinition<typeof inputShape> = {
   name: "crm_enviar_modelo_meta",
   description:
-    "Envia UM modelo de texto aprovado da Meta (UTILITY ou MARKETING) para uma conversa existente, pelo Deskcomm. " +
+    "Envia UM modelo de texto aprovado da Meta (UTILITY ou MARKETING) para uma conversa existente, pelo CRM. " +
     "Primeiro use confirmar:false e mostre destinatário, número de saída, mensagem inteira, categoria e possível cobrança da Meta. " +
     "Somente com o OK específico da pessoa para este envio, repita os mesmos dados, chave_de_envio e código com confirmar:true. " +
     "A aprovação de criar um modelo não autoriza enviá-lo. Não envia listas nem muda o comportamento da Marina. " +
