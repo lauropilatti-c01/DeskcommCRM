@@ -145,6 +145,15 @@ describe("crm_criar_modelo_meta: prévia e confirmação", () => {
     expect(posts()).toHaveLength(0);
   });
 
+  it("código fora do formato (acento, minúscula de outro alfabeto, tamanho) é recusado sem quebrar", async () => {
+    for (const c of ["ÉÉÉÉÉÉÉÉÉÉÉÉÉÉÉÉ", "0123456789ABCDEÉ", "0123456789ABCDEF0", "ＡＢＣＤ０１２３４５６７８９ＡＢ"]) {
+      expect(await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: c }, ctx(novoEspelho()))).toMatchObject({
+        recusa: "previa_diferente_ou_vencida",
+      });
+    }
+    expect(posts()).toHaveLength(0);
+  });
+
   it("código emitido com outro segredo de servidor não vale", async () => {
     const antes = process.env.INTERNAL_SECRET;
     try {
@@ -173,6 +182,8 @@ describe("crm_criar_modelo_meta: prévia e confirmação", () => {
     ];
     const r = (await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }, ctx(e))) as Record<string, any>;
     expect(r).toMatchObject({ desfecho: "ja_existia", conteudo_diferente_do_pedido: true, estado: "APPROVED" });
+    expect(r.mensagem).toContain("A lista do CRM mostra o texto que está na Meta");
+    expect(r.mensagem).not.toMatch(/nada foi enviado/i);
     expect(posts()).toHaveLength(1);
     expect(e.upserts).toHaveLength(1);
     expect((e.upserts[0] as any).components).toEqual(real);

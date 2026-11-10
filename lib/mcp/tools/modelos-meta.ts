@@ -159,7 +159,8 @@ export function codigoDaPrevia(
     .toUpperCase();
 }
 
-const mesmoCodigo = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// Formato antes de comparar: texto com acento tem mais bytes que caracteres, e timingSafeEqual lança com tamanhos diferentes.
+const mesmoCodigo = (a: string, b: string) => /^[0-9A-F]{16}$/.test(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 function textoComExemplos(corpo: string, exemplos: string[]): string {
   return corpo.replace(/\{\{\s*(\d+)\s*\}\}/g, (m, n: string) => exemplos[Number(n) - 1] ?? m);
@@ -341,7 +342,7 @@ export const crmCriarModeloMeta: McpToolDefinition<typeof criarShape> = {
                 motivo_da_recusa: r.motivoDaRecusa,
                 conteudo_diferente_do_pedido: r.conteudoDiferente,
                 ...(r.conteudoDiferente
-                  ? { mensagem: "Já existe um modelo com este nome e idioma, com outro texto. Nada foi enviado; escolha outro nome." }
+                  ? { mensagem: "Já existe um modelo com este nome e idioma, com outro texto. A lista do CRM mostra o texto que está na Meta; para o seu texto, escolha outro nome." }
                   : {}),
               }
             : {}),
