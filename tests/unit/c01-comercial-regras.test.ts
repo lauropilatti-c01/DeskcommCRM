@@ -143,6 +143,7 @@ describe("fila", () => {
     const base = { esperando: true, janela_fecha_em: "2026-11-09T12:00:00Z", caso_aberto: false, retorno_hoje: false, esperando_desde: null };
     expect(motivoDaFila({ ...base, janela_fecha_em: "2026-11-08T16:00:00Z", caso_aberto: true }, agora)).toBe("janela_fechando");
     expect(motivoDaFila({ ...base, retorno_hoje: true, caso_aberto: true }, agora)).toBe("retorno_hoje");
+    expect(motivoDaFila({ ...base, retorno_atrasado: true, caso_aberto: true }, agora)).toBe("retorno_atrasado");
     expect(motivoDaFila({ ...base, caso_aberto: true }, agora)).toBe("caso_com_equipe");
     expect(motivoDaFila(base, agora)).toBe("esperando_resposta");
     expect(motivoDaFila({ ...base, esperando: false }, agora)).toBeNull();

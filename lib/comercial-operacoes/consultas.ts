@@ -522,6 +522,8 @@ export interface ItemDaFila {
   esperando_ha: string | null;
   janela_fecha_em: string | null;
   retorno_em: string | null;
+  retorno_situacao: "atrasado" | "hoje" | null;
+  sinais: { esperando_resposta: boolean; caso_com_equipe: boolean; sem_atendente: boolean };
   caso: string | null;
   ultima_do_lead: string | null;
   etapa: string | null;
@@ -535,8 +537,10 @@ export interface EntradaDaFila {
   base: string;
   /** Filtro por responsável: da chave vinculada ou pedido. Não é controle de acesso. */
   responsavel: { user_id: string; nome: string | null; origem: "chave" | "pedido" } | null;
-  limite: number;
+  limite?: number;
   cursor?: string;
+  limite_sem_dono?: number;
+  cursor_sem_dono?: string;
 }
 
 export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
@@ -571,14 +575,18 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
 
   const cortada = [atribuidas, casos, agendados, combinados, semDono].some((l) => l.length >= POR_PAGINA);
   if (cortada) limitacoes.push(`Uma das fontes passou de ${POR_PAGINA} linhas e foi cortada: a fila pode estar incompleta.`);
-  // Retornos de hoje (ou vencidos), por contato.
+  // Retornos de hoje ou vencidos, por contato. Data sem hora representa o dia em Brasília;
+  // timestamp é convertido para esse mesmo fuso antes de comparar (UTC pode já ser amanhã).
   const retornoDoContato = new Map<string, string>();
-  for (const r of agendados) retornoDoContato.set(String(r.contact_id), String(r.next_run_at));
-  for (const n of combinados) {
-    const v = s(n.retorno);
-    if (v && /^\d{4}-\d{2}-\d{2}/.test(v) && v.slice(0, 10) <= hoje && !retornoDoContato.has(String(n.contact_id))) {
-      retornoDoContato.set(String(n.contact_id), v);
-    }
+  const instanteDoRetorno = (v: string) => ms(v.length === 10 ? `${v}T00:00:00-03:00` : v);
+  const diaDoRetorno = (v: string) => v.length === 10 ? v : dataEmBrasilia(new Date(v));
+  for (const r of [...agendados.map((r) => ({ contato: r.contact_id, valor: r.next_run_at })), ...combinados.map((r) => ({ contato: r.contact_id, valor: r.retorno }))]) {
+    const bruto = s(r.valor);
+    if (!bruto || !/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(bruto)) continue;
+    const v = bruto.length === 10 || /(?:Z|[+-]\d{2}:\d{2})$/.test(bruto) ? bruto : `${bruto}-03:00`;
+    if (!Number.isFinite(instanteDoRetorno(v)) || diaDoRetorno(v) > hoje) continue;
+    const contato = String(r.contato), anterior = retornoDoContato.get(contato);
+    if (!anterior || instanteDoRetorno(v) < instanteDoRetorno(anterior)) retornoDoContato.set(contato, v);
   }
   const casoDaConversa = new Map(casos.map((c) => [String(c.conversation_id), c]));
 
@@ -652,7 +660,8 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
         esperando,
         janela_fecha_em: janela && ms(janela) > agora.getTime() ? janela : null,
         caso_aberto: caso !== undefined,
-        retorno_hoje: retorno !== null,
+        retorno_hoje: retorno !== null && diaDoRetorno(retorno) === hoje,
+        retorno_atrasado: retorno !== null && diaDoRetorno(retorno) < hoje,
         esperando_desde: s(cv.awaiting_since),
       },
       agora,
@@ -670,6 +679,8 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
       esperando_ha: esperando ? haQuanto(s(cv.awaiting_since) ?? s(cv.last_inbound_at), agora) : null,
       janela_fecha_em: janela && ms(janela) > agora.getTime() ? horaEmBrasilia(janela) : null,
       retorno_em: retorno ? (retorno.length > 10 ? horaEmBrasilia(retorno) : retorno) : null,
+      retorno_situacao: retorno ? (diaDoRetorno(retorno) < hoje ? "atrasado" : "hoje") : null,
+      sinais: { esperando_resposta: esperando, caso_com_equipe: caso !== undefined, sem_atendente: !s(cv.assigned_to_user_id) },
       caso: caso ? cortar(s(caso.title), 80) : null,
       ultima_do_lead: null,
       etapa: etapaDoContato.get(String(cv.contact_id)) ?? null,
@@ -679,7 +690,7 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
   }
   const chaveDeOrdem = (i: ItemDaFila) => ({ motivo: i.motivo, esperando_desde: ordemDe.get(i.conversa_id) ?? null, conversa_id: i.conversa_id });
   itens.sort((a, b) => compararFila(chaveDeOrdem(a), chaveDeOrdem(b)));
-  const p = pagina(itens, e.cursor, e.limite);
+  const p = pagina(itens, e.cursor, e.limite ?? 5);
   // A última mensagem do lead só para a página exibida: uma consulta, nunca o histórico de todas.
   const pagIds = p.itens.map((i) => i.conversa_id);
   if (pagIds.length) {
@@ -706,13 +717,17 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
     }
   }
 
-  // Fila sem dono: só contagem e as 5 que esperam há mais tempo, sem assumir nada.
+  // Complemento da fila geral, não a contagem de TODOS os casos/conversas sem responsável.
+  // Cursor independente: consultar as demais não obriga paginar a fila principal nem abrir históricos.
   const esperandoSemDono = semDono
     .filter((cv) => !ehCelularDeTeste(contatoPor.get(String(cv.contact_id)), canais.get(String(cv.channel_session_id))))
     .filter((cv) => ms(cv.last_inbound_at) > (Number.isNaN(ms(cv.last_outbound_at)) ? -Infinity : ms(cv.last_outbound_at)))
     .filter((cv) => agora.getTime() - ms(s(cv.awaiting_since) ?? s(cv.last_inbound_at)) > 30 * 60_000)
     .filter((cv) => !todas.has(String(cv.id)))
-    .sort((a, b) => ms(s(a.awaiting_since) ?? s(a.last_inbound_at)) - ms(s(b.awaiting_since) ?? s(b.last_inbound_at)));
+    .sort((a, b) => ms(s(a.awaiting_since) ?? s(a.last_inbound_at)) - ms(s(b.awaiting_since) ?? s(b.last_inbound_at)) || String(a.id).localeCompare(String(b.id)));
+  const paginaSemDono = pagina(esperandoSemDono, e.cursor_sem_dono, e.limite_sem_dono ?? 5);
+  const porMotivo: Record<MotivoDaFila, number> = { janela_fechando: 0, retorno_atrasado: 0, retorno_hoje: 0, caso_com_equipe: 0, esperando_resposta: 0 };
+  for (const item of itens) porMotivo[item.motivo]++;
 
   return {
     operacao: "fila",
@@ -721,12 +736,31 @@ export async function consultarFila(e: EntradaDaFila): Promise<Envelope> {
       ? `fila de ${e.responsavel.nome ?? "uma atendente"} (${e.responsavel.origem === "chave" ? "vínculo da chave" : "filtro pedido"})`
       : "fila de todos os responsáveis (a chave lê toda a empresa)",
     cobertura: { total: itens.length, examinados: todas.size, exibidos: p.itens.length, completa: !cortada },
-    ordem: "janela fechando em menos de 2 h, retorno de hoje, caso com a equipe, esperando resposta; dentro de cada um, quem espera há mais tempo",
-    fontes: ["conversas", "casos", "retornos_agendados", "negocios", "contatos", "etapas"].map((nome) => ({ nome, estado: "ok" as const, atualizado_em: consultado })),
+    ordem: "janela fechando em menos de 2 h, retorno atrasado, retorno de hoje, caso com a equipe, esperando resposta; dentro de cada um, quem espera há mais tempo",
+    resumo: {
+      conversas_com_pendencia: itens.length,
+      por_motivo_principal: porMotivo,
+      sinais_sobrepostos: {
+        retornos_atrasados: itens.filter((i) => i.retorno_situacao === "atrasado").length,
+        retornos_hoje: itens.filter((i) => i.retorno_situacao === "hoje").length,
+        casos_com_equipe: itens.filter((i) => i.sinais.caso_com_equipe).length,
+        esperando_resposta: itens.filter((i) => i.sinais.esperando_resposta).length,
+      },
+      sem_atendente_na_fila: itens.filter((i) => i.sinais.sem_atendente).length,
+      sem_atendente_no_complemento: esperandoSemDono.length,
+      conversas_distintas_nesta_consulta: itens.length + esperandoSemDono.length,
+    },
+    como_apresentar: "Comece com o total de conversas com pendência e até 5 prioridades, com motivo e link. Use por_motivo_principal para uma divisão que soma ao total; não some sinais_sobrepostos (um caso pode também ter retorno). Retornos atrasados são de dias anteriores, não de hoje. O complemento sem atendente é separado e pode estar com a Marina: não o chame de toda a fila sem dono nem de mensagens necessariamente sem resposta útil. Se a fila foi filtrada por atendente, o complemento continua sendo da empresa. Não busque todas as páginas nem detalhe todos os contatos sem pedido. Informe os limites da cobertura e ofereça a próxima página.",
+    fontes: ["conversas", "casos", "retornos_agendados", "negocios", "contatos", "etapas", "fila_sem_dono"].map((nome) => ({ nome, estado: "ok" as const, atualizado_em: consultado })),
     itens: p.itens,
     sem_dono: {
       total: esperandoSemDono.length,
-      mais_antigas: esperandoSemDono.slice(0, 5).map((cv) => ({
+      alcance: "empresa inteira; não é a fila pessoal da atendente",
+      universo: "conversas abertas ou pendentes, sem atendente humano, com entrada nos últimos 7 dias, última entrada posterior à saída e espera superior a 30 min; exclui celulares de teste e conversas já consideradas na fila geral por responsável, caso ou retorno",
+      cobertura: { examinados: semDono.length, exibidos: paginaSemDono.itens.length, completa: !cortada },
+      proximo_cursor: paginaSemDono.proximo,
+      como_paginar: "Use operacao='fila', cursor_sem_dono=proximo_cursor deste complemento; limite_sem_dono controla o tamanho. O cursor da fila principal é independente.",
+      mais_antigas: paginaSemDono.itens.map((cv) => ({
         conversa_id: String(cv.id),
         contato: primeiroNome(s(contatoPor.get(String(cv.contact_id))?.display_name) ?? s(contatoPor.get(String(cv.contact_id))?.name)),
         esperando_ha: haQuanto(s(cv.awaiting_since) ?? s(cv.last_inbound_at), agora),
