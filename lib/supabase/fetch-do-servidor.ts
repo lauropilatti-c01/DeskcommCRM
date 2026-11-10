@@ -31,6 +31,8 @@
  * pública.
  */
 
+import { renovacaoUnica } from "@/lib/supabase/renovacao-unica";
+
 /** Tira a barra que o `.env` pode trazer: `https://x/` + `storage/…` viraria `//`. */
 function semBarraFinal(url: string): string {
   return url.trim().replace(/\/+$/, "");
@@ -49,7 +51,7 @@ function semBarraFinal(url: string): string {
  * chamada, nunca na hora de criar o client. É o que permite ao teste trocar o
  * fetch global e observar o destino sem tocar no SDK.
  */
-export function fetchDoServidor(urlInterna: string, urlPublica: string): typeof globalThis.fetch {
+function desvioDoServidor(urlInterna: string, urlPublica: string): typeof globalThis.fetch {
   const interna = semBarraFinal(urlInterna);
   const publica = semBarraFinal(urlPublica);
 
@@ -79,4 +81,12 @@ export function fetchDoServidor(urlInterna: string, urlPublica: string): typeof 
     if (destino === input.url) return globalThis.fetch(input, init);
     return globalThis.fetch(new Request(destino, input as unknown as RequestInit), init);
   };
+}
+
+/**
+ * O `fetch` dos clientes de servidor: o desvio acima, com a renovação única da
+ * sessão por cima (C01, auth-429; ver `renovacao-unica.ts`).
+ */
+export function fetchDoServidor(urlInterna: string, urlPublica: string): typeof globalThis.fetch {
+  return renovacaoUnica(desvioDoServidor(urlInterna, urlPublica));
 }
