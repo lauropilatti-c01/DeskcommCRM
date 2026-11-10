@@ -10,8 +10,12 @@
  *
  * A Meta identifica o modelo pelo par (nome, idioma). Antes de criar, a conta é consultada: se o par já
  * existe, nada é enviado e o estado dele volta. Se o envio falha sem resposta clara (rede, 5xx), a conta é
- * consultada de novo ANTES de dizer qualquer coisa: achou → foi criado; não achou → não foi; a consulta
- * também falhou → `incerto`, e quem chama não deve repetir sem consultar o estado primeiro.
+ * consultada de novo ANTES de dizer qualquer coisa: achou com o mesmo texto → foi criado; achou com outro
+ * texto → já existia (o espelho guarda o que a Meta tem, não o rascunho); não achou → não localizado na
+ * conferência (a Meta pode ainda mostrar depois); a consulta também falhou → `incerto`. Nos dois últimos,
+ * quem chama não repete sem consultar o estado primeiro.
+ *
+ * Todo texto de erro que sai daqui passa por `redigir`: a Graph API pode devolver a credencial na mensagem.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -102,26 +106,81 @@ export interface ModeloNaMeta {
   linha: MetaTemplateRow;
 }
 
+/** Tira a credencial de um texto que vai sair do servidor (erro da Meta, de rede). */
+export function redigir(texto: string, token: string): string {
+  const semToken = token ? texto.split(token).join("[credencial]") : texto;
+  return semToken
+    .replace(/Bearer\s+[^\s"',]+/gi, "Bearer [credencial]")
+    .replace(/(access_token|appsecret_proof|input_token)=[^&\s"']+/gi, "$1=[credencial]")
+    .replace(/\bEAA[A-Za-z0-9]{20,}/g, "[credencial]");
+}
+
+const textoDoErro = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** O erro já redigido, para quem chama devolver à pessoa. */
+export const erroRedigido = (err: unknown, conta: Pick<ContaMeta, "token">) => redigir(textoDoErro(err), conta.token);
+
 /** O modelo (nome, idioma) como está agora na conta da Meta, ou `null` se não existe. Só lê. */
 export async function consultarNaMeta(conta: ContaMeta, nome: string, idioma: string): Promise<ModeloNaMeta | null> {
-  const url = `${graphBaseUrl(conta.graphVersion)}/${encodeURIComponent(conta.wabaId)}/message_templates?name=${encodeURIComponent(nome)}&limit=100&fields=${CAMPOS}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${conta.token}` } });
-  const body = (await res.json().catch(() => null)) as { data?: Array<{ id?: unknown }> } | null;
-  if (!res.ok || !body) throw new Error(`consulta_meta_${res.status}: ${mensagemDaMeta(body)}`);
-  // O filtro `name` da Meta não é exato: confere-se nome e idioma aqui.
-  const linhas = templatesToRows(body, conta.organizationId, conta.wabaId);
-  const i = linhas.findIndex((l) => l.name === nome && l.language === idioma);
-  if (i < 0) return null;
-  const id = body.data?.[i]?.id;
-  return { id: typeof id === "string" ? id : null, linha: linhas[i]! };
+  try {
+    const url = `${graphBaseUrl(conta.graphVersion)}/${encodeURIComponent(conta.wabaId)}/message_templates?name=${encodeURIComponent(nome)}&limit=100&fields=${CAMPOS}`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${conta.token}` } });
+    const body = (await res.json().catch(() => null)) as { data?: Array<{ id?: unknown }>; paging?: { next?: unknown } } | null;
+    if (!res.ok || !body) throw new Error(`consulta_meta_${res.status}: ${mensagemDaMeta(body)}`);
+    // O filtro `name` da Meta não é exato: confere-se nome e idioma aqui.
+    const linhas = templatesToRows(body, conta.organizationId, conta.wabaId);
+    const i = linhas.findIndex((l) => l.name === nome && l.language === idioma);
+    if (i >= 0) {
+      const id = body.data?.[i]?.id;
+      return { id: typeof id === "string" ? id : null, linha: linhas[i]! };
+    }
+    // Uma página com continuação não prova ausência.
+    if (body.paging?.next) throw new Error("consulta_meta_paginada: mais de 100 modelos com nome parecido");
+    return null;
+  } catch (err) {
+    throw new Error(erroRedigido(err, conta));
+  }
+}
+
+/** Mesmo texto (cabeçalho, corpo, rodapé, botões), sem olhar os exemplos. */
+export function mesmoConteudo(a: unknown, b: unknown): boolean {
+  const chave = (c: unknown) =>
+    (Array.isArray(c) ? c : [])
+      .map((x: { type?: unknown; format?: unknown; text?: unknown; buttons?: unknown }) =>
+        JSON.stringify([String(x.type ?? "").toUpperCase(), String(x.format ?? "").toUpperCase(), x.text ?? null, x.buttons ?? null]),
+      )
+      .sort()
+      .join("\n");
+  return chave(a) === chave(b);
 }
 
 export type ResultadoDaCriacao =
-  | { desfecho: "criado"; id: string | null; status: string; categoria: string | null }
-  | { desfecho: "ja_existia"; id: string | null; status: string; categoria: string | null; motivoDaRecusa: string | null; linha: MetaTemplateRow }
+  /** `linha` vem quando a criação foi confirmada pela consulta (a linha é a da Meta, não o rascunho). */
+  | { desfecho: "criado"; id: string | null; status: string; categoria: string | null; linha?: MetaTemplateRow }
+  | {
+      desfecho: "ja_existia";
+      id: string | null;
+      status: string;
+      categoria: string | null;
+      motivoDaRecusa: string | null;
+      linha: MetaTemplateRow;
+      conteudoDiferente: boolean;
+    }
   | { desfecho: "recusado_pela_meta"; mensagem: string }
-  | { desfecho: "nao_criado"; mensagem: string }
+  | { desfecho: "nao_localizado"; mensagem: string }
   | { desfecho: "incerto"; mensagem: string };
+
+function jaExistia(antes: ModeloNaMeta, componentes: unknown): ResultadoDaCriacao {
+  return {
+    desfecho: "ja_existia",
+    id: antes.id,
+    status: antes.linha.status,
+    categoria: antes.linha.category,
+    motivoDaRecusa: antes.linha.rejected_reason,
+    linha: antes.linha,
+    conteudoDiferente: !mesmoConteudo(antes.linha.components, componentes),
+  };
+}
 
 /**
  * Envia o rascunho JÁ VALIDADO. Quem chama confere a autorização antes; aqui só a regra da Meta.
@@ -133,16 +192,7 @@ export async function criarNaMeta(
   componentes: Array<Record<string, unknown>>,
 ): Promise<ResultadoDaCriacao> {
   const antes = await consultarNaMeta(conta, r.nome, r.idioma);
-  if (antes) {
-    return {
-      desfecho: "ja_existia",
-      id: antes.id,
-      status: antes.linha.status,
-      categoria: antes.linha.category,
-      motivoDaRecusa: antes.linha.rejected_reason,
-      linha: antes.linha,
-    };
-  }
+  if (antes) return jaExistia(antes, componentes);
 
   let res: Response;
   let body: Record<string, unknown> | null;
@@ -154,7 +204,7 @@ export async function criarNaMeta(
     });
     body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   } catch (err) {
-    return reconciliar(conta, r, `rede: ${err instanceof Error ? err.message : String(err)}`);
+    return reconciliar(conta, r, componentes, `rede: ${erroRedigido(err, conta)}`);
   }
 
   if (res.ok && body && typeof body.id === "string") {
@@ -167,24 +217,32 @@ export async function criarNaMeta(
   }
   // 4xx com erro da Meta: ela leu e recusou (nome, texto, categoria). Não foi criado.
   if (res.status >= 400 && res.status < 500 && body?.error) {
-    return { desfecho: "recusado_pela_meta", mensagem: mensagemDaMeta(body) };
+    return { desfecho: "recusado_pela_meta", mensagem: redigir(mensagemDaMeta(body), conta.token) };
   }
-  return reconciliar(conta, r, `resposta ${res.status}: ${mensagemDaMeta(body)}`);
+  return reconciliar(conta, r, componentes, redigir(`resposta ${res.status}: ${mensagemDaMeta(body)}`, conta.token));
 }
 
 async function reconciliar(
   conta: ContaMeta,
   r: Pick<RascunhoDeTexto, "nome" | "idioma" | "categoria">,
+  componentes: unknown,
   causa: string,
 ): Promise<ResultadoDaCriacao> {
   try {
     const depois = await consultarNaMeta(conta, r.nome, r.idioma);
-    if (depois) return { desfecho: "criado", id: depois.id, status: depois.linha.status, categoria: depois.linha.category };
-    return { desfecho: "nao_criado", mensagem: `A Meta não confirmou (${causa}) e o modelo não está na conta.` };
+    if (!depois) {
+      return {
+        desfecho: "nao_localizado",
+        mensagem: `A Meta não confirmou (${causa}) e o modelo não foi localizado na conferência; ele ainda pode aparecer.`,
+      };
+    }
+    // Outro texto com o mesmo nome e idioma: não é o rascunho (outra criação, ou a Meta mostrou tarde).
+    if (!mesmoConteudo(depois.linha.components, componentes)) return jaExistia(depois, componentes);
+    return { desfecho: "criado", id: depois.id, status: depois.linha.status, categoria: depois.linha.category, linha: depois.linha };
   } catch (err) {
     return {
       desfecho: "incerto",
-      mensagem: `A Meta não confirmou (${causa}) e a conferência também falhou (${err instanceof Error ? err.message : String(err)}).`,
+      mensagem: `A Meta não confirmou (${causa}) e a conferência também falhou (${erroRedigido(err, conta)}).`,
     };
   }
 }

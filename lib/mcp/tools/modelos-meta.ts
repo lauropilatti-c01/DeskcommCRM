@@ -7,11 +7,13 @@
  * administrador — o mesmo de `crm_comercial_consultar`. A auditoria do MCP registra cada chamada com a
  * chave; a pessoa volta no resultado.
  *
- * Criar é em dois passos, sem tabela nova: a prévia devolve o texto exato e um código ligado ao conteúdo,
- * à chave e à hora; só o mesmo conteúdo, com o mesmo código, vai para a Meta. Escopo próprio
+ * Criar é em dois passos, sem tabela nova: a prévia devolve o texto exato e um código assinado com o
+ * segredo do servidor, ligado ao conteúdo, à empresa, à chave, à conta e à hora; só o mesmo conteúdo, com
+ * o mesmo código, vai para a Meta. O código prova que a prévia foi emitida por este servidor — não que a
+ * pessoa a leu: isso fica com a instrução da ferramenta ao modelo e com a pessoa. Escopo próprio
  * (`meta_templates:write`), fora de `mcp:write`: quem pode agir no CRM não ganha isto por tabela.
  */
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 import { pessoaDaChave } from "@/lib/comercial-operacoes/consultas";
@@ -23,6 +25,7 @@ import {
   LIMITES,
   consultarNaMeta,
   criarNaMeta,
+  erroRedigido,
   gravarNoEspelho,
   linhaDoEspelho,
   validarRascunho,
@@ -132,19 +135,31 @@ function resumoDoModelo(row: {
 
 const JANELA_MS = 30 * 60 * 1000;
 
-/** Código ligado ao conteúdo exato, à chave e à janela de 30 min; vale na janela atual e na anterior. */
+let segredoDoProcesso: string | null = null;
+function segredo(): string {
+  const s = process.env.INTERNAL_SECRET ?? "";
+  if (s.length >= 16) return s;
+  // shortcut: sem INTERNAL_SECRET (a produção o exige em lib/env.ts), a chave é do processo e o código vence ao reiniciar.
+  return (segredoDoProcesso ??= randomBytes(32).toString("hex"));
+}
+
+/** Código assinado (HMAC com o segredo do servidor) do conteúdo exato, da chave e da janela de 30 min. */
 export function codigoDaPrevia(
   base: { organizationId: string; apiTokenId: string; wabaId: string },
   r: Pick<RascunhoDeTexto, "nome" | "idioma" | "categoria">,
   componentes: unknown[],
   janela: number,
 ): string {
-  return createHash("sha256")
-    .update(JSON.stringify([base.organizationId, base.apiTokenId, base.wabaId, r.nome, r.idioma, r.categoria, componentes, janela]))
+  return createHmac("sha256", segredo())
+    .update(
+      JSON.stringify(["c01:modelo-meta:previa:v1", base.organizationId, base.apiTokenId, base.wabaId, r.nome, r.idioma, r.categoria, componentes, janela]),
+    )
     .digest("hex")
-    .slice(0, 10)
+    .slice(0, 16)
     .toUpperCase();
 }
+
+const mesmoCodigo = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 function textoComExemplos(corpo: string, exemplos: string[]): string {
   return corpo.replace(/\{\{\s*(\d+)\s*\}\}/g, (m, n: string) => exemplos[Number(n) - 1] ?? m);
@@ -206,7 +221,7 @@ export const crmListarModelosMeta: McpToolDefinition<typeof listarShape> = {
             }
           : { existe: false };
       } catch (err) {
-        na_meta = { conferencia_falhou: err instanceof Error ? err.message : String(err) };
+        na_meta = { conferencia_falhou: erroRedigido(err, conta) };
       }
     }
     return { pessoa: pessoa.nome, total: modelos.length, modelos, ...(na_meta !== undefined ? { na_meta } : {}) };
@@ -233,7 +248,7 @@ export const crmCriarModeloMeta: McpToolDefinition<typeof criarShape> = {
     "(nome, categoria, texto e o texto com os exemplos); (2) só depois que ELA disser que pode enviar para a Meta, " +
     "chame de novo com o MESMO conteúdo, `confirmar: true` e o `codigo_de_confirmacao` da prévia. Mudou uma " +
     "vírgula, faça nova prévia. A Meta leva de minutos a dias; o estado se consulta em crm_listar_modelos_meta " +
-    "com `conferir_na_meta: true`. Se o resultado vier `incerto`, NÃO repita: consulte o estado antes.",
+    "com `conferir_na_meta: true`. Se o resultado vier `incerto` ou `nao_localizado`, NÃO repita: consulte o estado antes.",
   inputSchema: criarShape,
   category: "write",
   requiresRole: "agent",
@@ -287,8 +302,9 @@ export const crmCriarModeloMeta: McpToolDefinition<typeof criarShape> = {
       };
     }
 
+    const recebido = (input.codigo_de_confirmacao ?? "").toUpperCase();
     const aceitos = [janela, janela - 1].map((j) => codigoDaPrevia(base, rascunho, v.componentes, j));
-    if (!input.codigo_de_confirmacao || !aceitos.includes(input.codigo_de_confirmacao.toUpperCase())) {
+    if (!aceitos.some((c) => mesmoCodigo(c, recebido))) {
       return recusa(
         "previa_diferente_ou_vencida",
         "O conteúdo não é o da prévia confirmada ou o código venceu. Faça a prévia de novo e mostre à pessoa.",
@@ -300,11 +316,13 @@ export const crmCriarModeloMeta: McpToolDefinition<typeof criarShape> = {
       r = await criarNaMeta(conta, rascunho, v.componentes);
     } catch (err) {
       // A consulta de antes falhou: nada foi enviado.
-      return recusa("conferencia_falhou", `Não consegui ler a conta na Meta; nada foi enviado. ${err instanceof Error ? err.message : String(err)}`);
+      return recusa("conferencia_falhou", `Não consegui ler a conta na Meta; nada foi enviado. ${erroRedigido(err, conta)}`);
     }
     let espelho: string | null = null;
     if (r.desfecho === "criado") {
-      espelho = await gravarNoEspelho(ctx.supabase, linhaDoEspelho(conta, rascunho, v.componentes, r.status, r.categoria));
+      // Confirmado pela consulta: a linha da Meta; confirmado pelo envio: o que foi enviado.
+      const linha = r.linha ?? linhaDoEspelho(conta, rascunho, v.componentes, r.status, r.categoria);
+      espelho = await gravarNoEspelho(ctx.supabase, { ...linha, channel_session_id: conta.channelSessionId });
     } else if (r.desfecho === "ja_existia") {
       espelho = await gravarNoEspelho(ctx.supabase, { ...r.linha, channel_session_id: conta.channelSessionId });
     }
@@ -318,17 +336,25 @@ export const crmCriarModeloMeta: McpToolDefinition<typeof criarShape> = {
           estado: r.status,
           estado_em_portugues: ESTADO_EM_PORTUGUES[r.status] ?? r.status,
           categoria: r.categoria,
-          ...(r.desfecho === "ja_existia" ? { motivo_da_recusa: r.motivoDaRecusa } : {}),
+          ...(r.desfecho === "ja_existia"
+            ? {
+                motivo_da_recusa: r.motivoDaRecusa,
+                conteudo_diferente_do_pedido: r.conteudoDiferente,
+                ...(r.conteudoDiferente
+                  ? { mensagem: "Já existe um modelo com este nome e idioma, com outro texto. Nada foi enviado; escolha outro nome." }
+                  : {}),
+              }
+            : {}),
           lista_atualizada: espelho === null,
           ...(espelho ? { aviso: "A Meta tem o modelo, mas a lista do CRM não atualizou; sincronize os modelos na tela." } : {}),
         };
       case "recusado_pela_meta":
-      case "nao_criado":
         return { ...comum, desfecho: r.desfecho, mensagem: r.mensagem };
+      case "nao_localizado":
       case "incerto":
         return {
           ...comum,
-          desfecho: "incerto",
+          desfecho: r.desfecho,
           mensagem: r.mensagem,
           proximo_passo: "Não repita. Consulte com crm_listar_modelos_meta (nome exato, conferir_na_meta: true).",
         };

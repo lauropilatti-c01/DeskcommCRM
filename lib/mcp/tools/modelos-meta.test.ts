@@ -7,12 +7,14 @@ vi.mock("@/lib/channels/meta/session", () => ({
   metaSessionForOrg: async () => ({ id: "sessao-1", organizationId: "org-1", wabaId: "waba-1", phoneNumberId: "fone-1" }),
 }));
 vi.mock("@/lib/channels/meta/credentials", () => ({
-  resolveMetaCreds: async () => ({ phoneNumberId: "fone-1", token: "tk", graphVersion: "v23.0", source: "session" }),
+  resolveMetaCreds: async () => ({ phoneNumberId: "fone-1", token: "tk-da-sessao-0123456789", graphVersion: "v23.0", source: "session" }),
 }));
 
 import type { McpContext } from "../types";
 import { catalogEntry } from "./catalog";
 import { crmCriarModeloMeta, crmListarModelosMeta, ESCOPO_CRIAR_MODELO_META } from "./modelos-meta";
+import { createHash } from "node:crypto";
+import { validarRascunho } from "@/lib/channels/meta/template-management";
 
 const ORG = "22222222-2222-4222-8222-222222222222";
 const TOKEN = "33333333-3333-4333-8333-333333333333";
@@ -101,7 +103,7 @@ describe("crm_criar_modelo_meta: prévia e confirmação", () => {
     const r = (await crmCriarModeloMeta.handler(ENTRADA, ctx(novoEspelho()))) as Record<string, any>;
     expect(r.etapa).toBe("previa");
     expect(r.previa.como_chega_com_os_exemplos).toBe("Oi Maria, a turma ainda tem vaga.");
-    expect(r.codigo_de_confirmacao).toMatch(/^[0-9A-F]{10}$/);
+    expect(r.codigo_de_confirmacao).toMatch(/^[0-9A-F]{16}$/);
     expect(posts()).toHaveLength(0);
   });
 
@@ -126,6 +128,67 @@ describe("crm_criar_modelo_meta: prévia e confirmação", () => {
     }
     expect(posts()).toHaveLength(0);
     expect(e.upserts).toHaveLength(0);
+  });
+
+  it("código calculado fora do servidor (hash sem o segredo) não cria", async () => {
+    const v = validarRascunho(ENTRADA);
+    if (!v.ok) throw new Error("fixture inválida");
+    const janela = Math.floor(Date.now() / (30 * 60 * 1000));
+    const forjado = createHash("sha256")
+      .update(JSON.stringify([ORG, TOKEN, "waba-1", ENTRADA.nome, ENTRADA.idioma, ENTRADA.categoria, v.componentes, janela]))
+      .digest("hex");
+    for (const c of [forjado.slice(0, 10), forjado.slice(0, 16)]) {
+      respostas = [resposta(200, { data: [] }), resposta(200, { id: "criado-sem-previa", status: "PENDING" })];
+      const r = await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: c.toUpperCase() }, ctx(novoEspelho()));
+      expect(r).toMatchObject({ recusa: "previa_diferente_ou_vencida" });
+    }
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("código emitido com outro segredo de servidor não vale", async () => {
+    const antes = process.env.INTERNAL_SECRET;
+    try {
+      process.env.INTERNAL_SECRET = "segredo-do-servidor-a-0123456789";
+      const previa = (await crmCriarModeloMeta.handler(ENTRADA, ctx(novoEspelho()))) as Record<string, any>;
+      process.env.INTERNAL_SECRET = "segredo-do-servidor-b-0123456789";
+      chamadas = [];
+      const r = await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }, ctx(novoEspelho()));
+      expect(r).toMatchObject({ recusa: "previa_diferente_ou_vencida" });
+      expect(posts()).toHaveLength(0);
+    } finally {
+      if (antes === undefined) delete process.env.INTERNAL_SECRET;
+      else process.env.INTERNAL_SECRET = antes;
+    }
+  });
+
+  it("conferência acha o nome com outro texto: espelha o texto da Meta e diz que já existia", async () => {
+    const e = novoEspelho();
+    const previa = (await crmCriarModeloMeta.handler(ENTRADA, ctx(e))) as Record<string, any>;
+    const real = [{ type: "BODY", text: "Outro texto aprovado de outra operação." }];
+    chamadas = [];
+    respostas = [
+      resposta(200, { data: [] }),
+      resposta(500, { error: { message: "indisponível" } }),
+      resposta(200, { data: [{ id: "existente", name: ENTRADA.nome, language: ENTRADA.idioma, status: "APPROVED", category: "UTILITY", components: real }] }),
+    ];
+    const r = (await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }, ctx(e))) as Record<string, any>;
+    expect(r).toMatchObject({ desfecho: "ja_existia", conteudo_diferente_do_pedido: true, estado: "APPROVED" });
+    expect(posts()).toHaveLength(1);
+    expect(e.upserts).toHaveLength(1);
+    expect((e.upserts[0] as any).components).toEqual(real);
+  });
+
+  it("a credencial refletida pela Meta não sai no resultado da ferramenta", async () => {
+    const eco = (status: number) => resposta(status, { error: { message: "Invalid OAuth token: tk-da-sessao-0123456789" } });
+    respostas = [eco(401)];
+    const lista = await crmListarModelosMeta.handler({ nome: "retomada_teste", conferir_na_meta: true, idioma: "pt_BR", limite: 50 }, ctx(novoEspelho()));
+    const previa = (await crmCriarModeloMeta.handler(ENTRADA, ctx(novoEspelho()))) as Record<string, any>;
+    respostas = [eco(401)];
+    const criar = await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }, ctx(novoEspelho()));
+    respostas = [resposta(200, { data: [] }), eco(400)];
+    const recusada = await crmCriarModeloMeta.handler({ ...ENTRADA, confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }, ctx(novoEspelho()));
+    for (const r of [lista, criar, recusada]) expect(JSON.stringify(r)).not.toContain("tk-da-sessao-0123456789");
+    expect(JSON.stringify(recusada)).toContain("[credencial]");
   });
 
   it("código de outra chave não vale", async () => {
