@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -41,9 +44,11 @@ describe("quando precisa converter", () => {
     expect(precisaTranscodificar("audio/webm")).toBe(true);
   });
 
-  it("ogg NÃO precisa — já é o formato de destino", () => {
-    expect(precisaTranscodificar("audio/ogg;codecs=opus")).toBe(false);
-    expect(precisaTranscodificar("audio/ogg")).toBe(false);
+  it("ogg e mp4 também passam — a C01 recodifica toda gravação (CRM-audio-corrompido)", () => {
+    // ogg do Firefox ou que já chegou ogg com o começo torto; mp4 do Safari.
+    expect(precisaTranscodificar("audio/ogg;codecs=opus")).toBe(true);
+    expect(precisaTranscodificar("audio/ogg")).toBe(true);
+    expect(precisaTranscodificar("audio/mp4")).toBe(true);
   });
 
   it("mp3, aac e amr passam intactos — a plataforma os aceita", () => {
@@ -68,21 +73,21 @@ describe("a conversão", () => {
     await transcodificarNotaDeVoz(webm, { run });
     expect(run).toHaveBeenCalled();
     const args = run.mock.calls[0]?.[0] ?? [];
-    // `-c:a copy`: o codec já é opus dos dois lados; o que muda é o container.
-    // Reencodar custaria tempo e qualidade para chegar ao mesmo lugar.
-    expect(args).toContain("copy");
+    // C01: recodifica (libopus), não copia — a cópia herdava o começo torto do navegador.
+    expect(args).toContain("libopus");
+    expect(args).not.toContain("copy");
     expect(args).toContain("ogg");
   });
 
   it("NÃO chama ffmpeg quando não precisa — conversão à toa é custo puro", async () => {
     const run = vi.fn(async () => {});
     const r = await transcodificarNotaDeVoz(
-      { buffer: Buffer.from("ogg"), mime: "audio/ogg" },
+      { buffer: Buffer.from("mp3"), mime: "audio/mpeg" },
       { run },
     );
     expect(run).not.toHaveBeenCalled();
     expect(r.convertido).toBe(false);
-    expect(r.mime).toBe("audio/ogg");
+    expect(r.mime).toBe("audio/mpeg");
   });
 
   it("ffmpeg falhando devolve o ORIGINAL, não erro", async () => {
@@ -137,4 +142,50 @@ describe("o elo que some sem barulho", () => {
     expect(fonte).toMatch(/media_mime:\s*mimeFinal/);
     expect(fonte).toMatch(/media_size_bytes:\s*buffer\.length/);
   });
+
+  it("C01: gravação que não converteu deixa aviso no log", () => {
+    const fonte = readFileSync("app/api/v1/conversations/[id]/media/route.ts", "utf8");
+    expect(fonte).toMatch(/precisaTranscodificar\(mime\) && !audio\.convertido/);
+  });
+});
+
+/**
+ * C01 (CRM-audio-corrompido, 11/11): as notas de voz de 07/11 e 11/11 saíram
+ * começando em -48 amostras, sem pre-skip, e o WhatsApp do lead não tocou. As
+ * duas amostras abaixo são sintéticas (voz do macOS, 2 s) e têm esse começo.
+ * Passam pela função real, com o ffmpeg de verdade: sem a recodificação, o ogg
+ * volta intacto (-0,001 s) e o caso falha.
+ */
+function temFfmpegComOpus(): boolean {
+  const ffprobe = spawnSync("ffprobe", ["-version"]);
+  const enc = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
+  return ffprobe.status === 0 && enc.status === 0 && enc.stdout.includes("libopus");
+}
+
+function inicio(arquivo: string): number {
+  const r = spawnSync(
+    "ffprobe",
+    ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", arquivo],
+    { encoding: "utf8" },
+  );
+  return Number(r.stdout.trim());
+}
+
+describe.skipIf(!temFfmpegComOpus())("com o ffmpeg de verdade: nota de voz começando antes do zero", () => {
+  const dir = mkdtempSync(join(tmpdir(), "voz-teste-"));
+  for (const [nome, mime] of [
+    ["nota-voz-inicio-negativo.ogg", "audio/ogg;codecs=opus"],
+    ["nota-voz-chrome.webm", "audio/webm;codecs=opus"],
+  ] as const) {
+    it(`${nome} sai começando no zero`, async () => {
+      const original = join("tests/fixtures/audio", nome);
+      expect(inicio(original)).toBeLessThan(0); // a amostra tem mesmo o defeito
+      const r = await transcodificarNotaDeVoz({ buffer: readFileSync(original), mime });
+      expect(r.convertido).toBe(true);
+      expect(r.mime).toBe(VOICE_MIME);
+      const saida = join(dir, `${nome}.saida.ogg`);
+      writeFileSync(saida, r.buffer);
+      expect(inicio(saida)).toBe(0);
+    });
+  }
 });

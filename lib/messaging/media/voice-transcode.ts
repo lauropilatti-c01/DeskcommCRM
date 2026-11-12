@@ -30,9 +30,9 @@
  * de voz É o formato — chegar como arquivo anexo, sem a bolha e sem a onda,
  * muda o que a pessoa recebe.
  *
- * O codec já é opus dos dois lados; o que muda é o CONTAINER. Por isso
- * `-c:a copy`: sem reencodar, sem perda, e rápido o bastante para caber no
- * caminho do upload.
+ * O codec já é opus dos dois lados, e a primeira versão só trocava o CONTAINER
+ * (`-c:a copy`). A C01 passou a recodificar (ver `transcodificarNotaDeVoz`):
+ * a cópia herdava defeitos de tempo da gravação do navegador.
  */
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -59,12 +59,16 @@ export const VOICE_MIME = "audio/ogg;codecs=opus";
 const MAX_BYTES = 16 * 1024 * 1024;
 
 /**
- * Precisa converter? Só `webm` com opus — o resto ou já serve, ou não é nosso
- * problema resolver aqui.
+ * Precisa converter? Toda gravação de navegador: `webm` (Chrome), `ogg` (Firefox)
+ * e `mp4` (Safari). mp3, aac e amr passam intactos.
+ *
+ * C01 (CRM-audio-corrompido, 11/11): o `ogg` entra porque copiar o opus do
+ * Chrome às vezes saía começando em -48 amostras sem pre-skip, e o WhatsApp do
+ * lead não tocou (07/11 e 11/11). Recodificar todo ogg garante a mesma saída.
  */
+const GRAVACOES = new Set(["audio/webm", "video/webm", "audio/ogg", "audio/mp4"]);
 export function precisaTranscodificar(mime: string): boolean {
-  const base = mime.split(";")[0]?.trim().toLowerCase() ?? "";
-  return base === "audio/webm" || base === "video/webm";
+  return GRAVACOES.has(mime.split(";")[0]?.trim().toLowerCase() ?? "");
 }
 
 export interface Transcodificacao {
@@ -91,7 +95,7 @@ async function runFfmpeg(args: string[], cwd: string): Promise<void> {
 }
 
 /**
- * WebM/Opus → Ogg/Opus, trocando só o container.
+ * Gravação do navegador → Ogg/Opus recodificado (C01: antes só trocava o container).
  *
  * Falha devolve o original INTACTO, não erro: um áudio que talvez não saia é
  * melhor que um envio que morre antes de tentar — e o canal que aceita webm
@@ -111,12 +115,17 @@ export async function transcodificarNotaDeVoz(
   const executar = deps.run ?? runFfmpeg;
   const dir = await mkdtemp(join(tmpdir(), "voz-"));
   try {
-    const entrada = join(dir, "in.webm");
+    const entrada = join(dir, "entrada"); // sem extensão: o ffmpeg descobre webm, ogg ou mp4 pelo conteúdo
     const saida = join(dir, "out.ogg");
     await writeFile(entrada, input.buffer);
-    // `-c:a copy`: o codec já é opus dos dois lados. Reencodar custaria tempo e
-    // qualidade para chegar ao mesmo lugar.
-    await executar(["-i", entrada, "-vn", "-c:a", "copy", "-f", "ogg", saida], dir);
+    // C01: recodifica em vez de `-c:a copy`. A cópia herdava o começo do arquivo
+    // do navegador, e em 07/11 e 11/11 ele veio em -48 amostras sem pre-skip;
+    // o WhatsApp do lead não tocou. O libopus gera tempo desde zero e pre-skip
+    // padrão, mono 48 kHz a 32 kbps de voz: 4 vezes menor, sem perda audível na fala.
+    await executar(
+      ["-i", entrada, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-f", "ogg", saida],
+      dir,
+    );
     const buffer = await readFile(saida);
     if (buffer.length === 0) return { buffer: input.buffer, mime: input.mime, convertido: false };
     return { buffer, mime: VOICE_MIME, convertido: true };

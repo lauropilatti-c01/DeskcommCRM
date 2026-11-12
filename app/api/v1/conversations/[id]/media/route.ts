@@ -12,7 +12,7 @@ import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
 import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 import { extFromMime, MAX_MEDIA_BYTES } from "@/lib/messaging/media/types";
 import { validateOutboundMedia } from "@/lib/messaging/media/upload-validation";
-import { transcodificarNotaDeVoz } from "@/lib/messaging/media/voice-transcode";
+import { precisaTranscodificar, transcodificarNotaDeVoz } from "@/lib/messaging/media/voice-transcode";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { traduzir } from "@/lib/i18n/dicionario";
 
@@ -99,6 +99,10 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<Response> {
   // repetir o trabalho. Falha devolve o original: o canal que converte sozinho
   // continua funcionando como sempre.
   const audio = await transcodificarNotaDeVoz({ buffer: bruto, mime });
+  // C01 (CRM-audio-corrompido): gravação não convertida segue como o navegador entregou e pode não tocar no lead.
+  if (precisaTranscodificar(mime) && !audio.convertido) {
+    console.warn("[conversations.media] nota de voz não convertida", { mime, bytes: bruto.length });
+  }
   const mimeFinal = audio.mime;
   const buffer = audio.buffer;
 
