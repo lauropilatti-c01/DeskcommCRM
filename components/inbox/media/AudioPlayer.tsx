@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "@/hooks/i18n/useT";
 
 import { Pause, Play } from "@/lib/ui/icons";
@@ -9,6 +9,15 @@ import { MediaUnavailable } from "./MediaUnavailable";
 import { mediaSrc } from "./media-utils";
 
 const RATES = [1, 1.5, 2] as const;
+
+/**
+ * C01 (CRM-audio-corrompido, 11/11): a rota devolve um link assinado que vale 1 h.
+ * Com a conversa aberta há mais tempo, o Chrome pedia o resto do áudio com o link
+ * vencido, levava 400 e a tela mostrava "Mídia indisponível". Agora o tocador pede
+ * link novo ao tocar com link de mais de 50 min, quando trava com link velho e na
+ * primeira falha de cada clique, e volta ao ponto onde estava.
+ */
+const LINK_VALE_MS = 50 * 60_000;
 
 function fmt(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -33,27 +42,67 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
   const [current, setCurrent] = useState(0);
   const [rateIdx, setRateIdx] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [versao, setVersao] = useState(0);
+  const carregadoEm = useRef(0);
+  const tentouDeNovo = useRef(false);
+  const retomar = useRef({ em: 0, tocar: false });
+
+  const base = src ?? mediaSrc(messageId);
+  // `v` só muda a URL para o navegador buscar de novo; a rota ignora o parâmetro.
+  const url = versao === 0 ? base : `${base}${base.includes("?") ? "&" : "?"}v=${versao}`;
+
+  const linkNovo = useCallback((tocar: boolean) => {
+    retomar.current = { em: audioRef.current?.currentTime ?? 0, tocar };
+    carregadoEm.current = Date.now();
+    setVersao((v) => v + 1);
+  }, []);
 
   useEffect(() => {
+    carregadoEm.current = Date.now();
     const el = audioRef.current;
     if (!el) return;
     const onTime = () => setCurrent(el.currentTime);
     const onMeta = () => setDuration(el.duration);
     const onEnded = () => setPlaying(false);
-    const onError = () => setFailed(true);
+    const onError = () => {
+      if (tentouDeNovo.current) {
+        setFailed(true);
+        return;
+      }
+      tentouDeNovo.current = true;
+      linkNovo(!el.paused);
+    };
+    const onStalled = () => {
+      if (Date.now() - carregadoEm.current > LINK_VALE_MS) linkNovo(!el.paused);
+    };
     el.addEventListener("timeupdate", onTime);
     el.addEventListener("loadedmetadata", onMeta);
     el.addEventListener("durationchange", onMeta);
     el.addEventListener("ended", onEnded);
     el.addEventListener("error", onError);
+    el.addEventListener("stalled", onStalled);
     return () => {
       el.removeEventListener("timeupdate", onTime);
       el.removeEventListener("loadedmetadata", onMeta);
       el.removeEventListener("durationchange", onMeta);
       el.removeEventListener("ended", onEnded);
       el.removeEventListener("error", onError);
+      el.removeEventListener("stalled", onStalled);
     };
-  }, []);
+  }, [linkNovo]);
+
+  // Com o link novo carregado, volta ao ponto onde estava e segue tocando se tocava.
+  useEffect(() => {
+    const el = audioRef.current;
+    if (versao === 0 || !el) return;
+    const { em, tocar } = retomar.current;
+    const onMeta = () => {
+      if (em > 0) el.currentTime = em;
+      if (tocar) el.play().catch(() => setPlaying(false));
+    };
+    el.addEventListener("loadedmetadata", onMeta, { once: true });
+    return () => el.removeEventListener("loadedmetadata", onMeta);
+  }, [versao]);
 
   if (failed) return <MediaUnavailable kind="Áudio" className="h-12 w-60" />;
 
@@ -67,7 +116,9 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
       el.pause();
       setPlaying(false);
     } else {
-      void el.play();
+      tentouDeNovo.current = false;
+      if (Date.now() - carregadoEm.current > LINK_VALE_MS) linkNovo(true);
+      else void el.play();
       setPlaying(true);
     }
   };
@@ -85,7 +136,7 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
 
   return (
     <div className="flex w-60 items-center gap-2 py-1">
-      <audio ref={audioRef} src={src ?? mediaSrc(messageId)} preload="metadata" />
+      <audio ref={audioRef} src={url} preload="metadata" />
       <button
         type="button"
         aria-label={playing ? t("Pausar áudio") : t("Reproduzir áudio")}
