@@ -153,6 +153,29 @@ describe("AudioPlayer com o link vencido", () => {
     expect(screen.queryByText(/mídia indisponível/i)).not.toBeInTheDocument();
   });
 
+  it("falha no meio da reprodução: link novo e volta a tocar", () => {
+    const audio = montar();
+    fireEvent.click(screen.getByRole("button", { name: /reproduzir/i }));
+    act(() => {
+      audio.dispatchEvent(new Event("error"));
+    });
+    expect(audio.getAttribute("src")).toBe("/api/v1/messages/m3/media?v=1");
+    act(() => {
+      audio.dispatchEvent(new Event("loadedmetadata"));
+    });
+    expect(window.HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+  });
+
+  it("nota interna (link de 60 s): tocar depois de 45 s pede link novo", () => {
+    const { container } = render(
+      <AudioPlayer messageId="n1" isOutbound={false} src="/api/v1/conversations/c1/notes/n1/media" />,
+    );
+    const audio = container.querySelector("audio") as HTMLAudioElement;
+    agora = T0 + 46_000;
+    fireEvent.click(screen.getByRole("button", { name: /reproduzir/i }));
+    expect(audio.getAttribute("src")).toBe("/api/v1/conversations/c1/notes/n1/media?v=1");
+  });
+
   it("nota interna usa a própria rota, com o parâmetro acrescentado", () => {
     const { container } = render(
       <AudioPlayer messageId="n1" isOutbound={false} src="/api/v1/conversations/c1/notes/n1/media" />,

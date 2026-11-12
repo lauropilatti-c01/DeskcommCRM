@@ -142,6 +142,11 @@ describe("o elo que some sem barulho", () => {
     expect(fonte).toMatch(/media_mime:\s*mimeFinal/);
     expect(fonte).toMatch(/media_size_bytes:\s*buffer\.length/);
   });
+
+  it("C01: gravação que não converteu deixa aviso no log", () => {
+    const fonte = readFileSync("app/api/v1/conversations/[id]/media/route.ts", "utf8");
+    expect(fonte).toMatch(/precisaTranscodificar\(mime\) && !audio\.convertido/);
+  });
 });
 
 /**

@@ -18,6 +18,8 @@ const RATES = [1, 1.5, 2] as const;
  * primeira falha de cada clique, e volta ao ponto onde estava.
  */
 const LINK_VALE_MS = 50 * 60_000;
+/** A rota da nota interna assina o link por 60 s. */
+const LINK_DA_NOTA_VALE_MS = 45_000;
 
 function fmt(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -45,9 +47,12 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
   const [versao, setVersao] = useState(0);
   const carregadoEm = useRef(0);
   const tentouDeNovo = useRef(false);
+  // O que o clique pediu; `el.paused` não diz isso depois de uma falha no meio.
+  const querTocar = useRef(false);
   const retomar = useRef({ em: 0, tocar: false });
 
   const base = src ?? mediaSrc(messageId);
+  const validade = src ? LINK_DA_NOTA_VALE_MS : LINK_VALE_MS;
   // `v` só muda a URL para o navegador buscar de novo; a rota ignora o parâmetro.
   const url = versao === 0 ? base : `${base}${base.includes("?") ? "&" : "?"}v=${versao}`;
 
@@ -63,17 +68,20 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
     if (!el) return;
     const onTime = () => setCurrent(el.currentTime);
     const onMeta = () => setDuration(el.duration);
-    const onEnded = () => setPlaying(false);
+    const onEnded = () => {
+      querTocar.current = false;
+      setPlaying(false);
+    };
     const onError = () => {
       if (tentouDeNovo.current) {
         setFailed(true);
         return;
       }
       tentouDeNovo.current = true;
-      linkNovo(!el.paused);
+      linkNovo(querTocar.current);
     };
     const onStalled = () => {
-      if (Date.now() - carregadoEm.current > LINK_VALE_MS) linkNovo(!el.paused);
+      if (Date.now() - carregadoEm.current > validade) linkNovo(querTocar.current);
     };
     el.addEventListener("timeupdate", onTime);
     el.addEventListener("loadedmetadata", onMeta);
@@ -89,7 +97,7 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
       el.removeEventListener("error", onError);
       el.removeEventListener("stalled", onStalled);
     };
-  }, [linkNovo]);
+  }, [linkNovo, validade]);
 
   // Com o link novo carregado, volta ao ponto onde estava e segue tocando se tocava.
   useEffect(() => {
@@ -98,7 +106,11 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
     const { em, tocar } = retomar.current;
     const onMeta = () => {
       if (em > 0) el.currentTime = em;
-      if (tocar) el.play().catch(() => setPlaying(false));
+      if (tocar)
+        el.play().catch(() => {
+          querTocar.current = false;
+          setPlaying(false);
+        });
     };
     el.addEventListener("loadedmetadata", onMeta, { once: true });
     return () => el.removeEventListener("loadedmetadata", onMeta);
@@ -113,11 +125,13 @@ export function AudioPlayer({ messageId, isOutbound, src }: Props) {
     const el = audioRef.current;
     if (!el) return;
     if (playing) {
+      querTocar.current = false;
       el.pause();
       setPlaying(false);
     } else {
+      querTocar.current = true;
       tentouDeNovo.current = false;
-      if (Date.now() - carregadoEm.current > LINK_VALE_MS) linkNovo(true);
+      if (Date.now() - carregadoEm.current > validade) linkNovo(true);
       else void el.play();
       setPlaying(true);
     }
