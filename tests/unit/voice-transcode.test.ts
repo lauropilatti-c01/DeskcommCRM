@@ -189,3 +189,54 @@ describe.skipIf(!temFfmpegComOpus())("com o ffmpeg de verdade: nota de voz come�
     });
   }
 });
+
+/**
+ * C01 (c01.31): as notas de 12/11 20h25 e 13/11 14h57 já recodificadas pela c01.30
+ * não tocaram ("Não consegui baixar seu áudio"). A primeira página de som terminava
+ * em 47976 com 48000 amostras: começo em -24 amostras, que o `start_time` do
+ * ffprobe arredonda para -0,0005 s. A causa é 1 ms de tropeço no tempo de um
+ * pedaço do webm do Chrome, que a recodificação repassava. A amostra abaixo é a
+ * gravação do Chrome (microfone falso) com o pedaço 10 adiantado 1 ms.
+ */
+function inicioDaPrimeiraPagina(ogg: Buffer): number {
+  const amostras = (p: Buffer): number => {
+    const c = p[0]! >> 3;
+    const n = c < 12 ? [480, 960, 1920, 2880][c % 4]! : c < 16 ? [480, 960][c % 2]! : [120, 240, 480, 960][c % 4]!;
+    const codigo = p[0]! & 3;
+    return n * (codigo === 0 ? 1 : codigo < 3 ? 2 : p[1]! & 0x3f);
+  };
+  let i = 0;
+  for (let pagina = 0; i < ogg.length; pagina++) {
+    const segs = ogg[i + 26]!;
+    const lacos = [...ogg.subarray(i + 27, i + 27 + segs)];
+    const corpo = i + 27 + segs;
+    if (pagina === 2) {
+      // páginas 0 e 1 são OpusHead e OpusTags; a 2 é a primeira de som
+      let soma = 0;
+      let ini = corpo;
+      let tam = 0;
+      for (const l of lacos) {
+        tam += l;
+        if (l < 255) {
+          if (tam > 0) soma += amostras(ogg.subarray(ini, ini + tam));
+          ini += tam;
+          tam = 0;
+        }
+      }
+      return Number(ogg.readBigInt64LE(i + 6)) - soma;
+    }
+    i = corpo + lacos.reduce((a, b) => a + b, 0);
+  }
+  throw new Error("ogg sem página de som");
+}
+
+describe.skipIf(!temFfmpegComOpus())("com o ffmpeg de verdade: tempo torto no meio da gravação", () => {
+  it("a primeira página de som começa no zero, com pre-skip 312", async () => {
+    const original = readFileSync("tests/fixtures/audio/nota-voz-chrome-tempo-torto.webm");
+    const r = await transcodificarNotaDeVoz({ buffer: original, mime: "audio/webm;codecs=opus" });
+    expect(r.convertido).toBe(true);
+    expect(inicioDaPrimeiraPagina(r.buffer)).toBe(0);
+    const cabecalho = r.buffer.indexOf("OpusHead");
+    expect(r.buffer.readUInt16LE(cabecalho + 10)).toBe(312);
+  });
+});
