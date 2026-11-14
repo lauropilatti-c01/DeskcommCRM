@@ -122,8 +122,10 @@ export async function transcodificarNotaDeVoz(
     // do navegador, e em 07/11 e 11/11 ele veio em -48 amostras sem pre-skip;
     // o WhatsApp do lead não tocou. O libopus gera tempo desde zero e pre-skip
     // padrão, mono 48 kHz a 32 kbps de voz: 4 vezes menor, sem perda audível na fala.
+    // C01 (c01.31): `asetpts=N/SR/TB` refaz o tempo pela contagem de amostras; sem ele, 1 ms de tropeço
+    // no tempo do webm do Chrome saía como página começando em -24 amostras, e o WhatsApp não tocou (12 e 13/11).
     await executar(
-      ["-i", entrada, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-f", "ogg", saida],
+      ["-i", entrada, "-vn", "-af", "aresample=48000,aformat=channel_layouts=mono,asetpts=N/SR/TB", "-c:a", "libopus", "-b:a", "32k", "-application", "voip", "-f", "ogg", saida],
       dir,
     );
     const buffer = await readFile(saida);
