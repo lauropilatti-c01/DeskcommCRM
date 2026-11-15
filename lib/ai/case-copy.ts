@@ -63,10 +63,10 @@ export function tipoDeCasoLabel(kind: string): string {
 }
 
 export const STATUS_LABEL: Record<CaseStatus, string> = {
-  awaiting_human: "Aguardando você",
+  awaiting_human: "Aguardando equipe",
   awaiting_lead: "Aguardando o cliente",
-  resolved: "Concluído",
-  escalated: "Virou atendimento humano",
+  resolved: "Pendência concluída",
+  escalated: "Encaminhado à equipe",
   cancelled: "Cancelado",
 };
 
@@ -99,18 +99,18 @@ export interface CaseActionOption {
 export const CASE_ACTIONS: CaseActionOption[] = [
   {
     action: "resolved",
-    label: "Responder e seguir",
-    help: "A IA avisa o cliente e encerra o assunto.",
+    label: "Orientar a IA a responder",
+    help: "Registra a solução e pede à IA que redija a resposta. O processamento não comprova entrega.",
   },
   {
     action: "need_lead_info",
-    label: "Preciso de info do cliente",
+    label: "Pedir informação ao cliente",
     help: "A IA pergunta ao cliente e o caso volta pra você quando ele responder.",
   },
   {
     action: "escalate",
-    label: "Não consigo — passar pra humano",
-    help: "Sai da IA: a conversa vira um atendimento humano de verdade.",
+    label: "Encaminhar à equipe",
+    help: "Aciona o aviso ao cliente e encaminha o atendimento humano. Não assume para você.",
   },
 ];
 
@@ -126,7 +126,7 @@ export const CASE_ACTIONS: CaseActionOption[] = [
  */
 export const CASE_CLOSE_WITHOUT_REPLY = {
   action: "closed_without_reply",
-  label: "Encerrar sem avisar o cliente",
+  label: "Encerrar pendência sem mensagem",
   help: "Tira o caso da fila sem mandar nada: o cliente não recebe mensagem nenhuma.",
 } as const;
 
@@ -138,8 +138,8 @@ const EVENT_LABEL: Record<CaseEvent["kind"], string> = {
   lead_asked: "A IA perguntou ao cliente",
   lead_provided: "O cliente respondeu",
   lead_unresponsive: "O cliente não respondeu a tempo",
-  resolved: "Concluído",
-  escalated: "Virou atendimento humano",
+  resolved: "Pendência concluída",
+  escalated: "Encaminhado à equipe",
   cancelled: "Cancelado",
   // Os dois que faltavam e o que nasce com a 0292. `Record<CaseEvent["kind"],
   // string>` é o que os cobra: acrescentar um kind no union do cliente sem

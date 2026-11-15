@@ -304,3 +304,17 @@ describe("conversasVisiveisDosCasos pergunta ao banco quem vê o quê", () => {
     expect(consultas.map((c) => c.tabela)).not.toContain("conversations");
   });
 });
+
+
+describe("identidade pública no caso", () => {
+  it("usa display_name sem publicar o nome privado da agenda", async () => {
+    const row = casoFixture(CASO_MEU, CONV_MINHA, "");
+    row.conversations = { contacts: { name: null, display_name: "Nome do perfil", address_book_name: "Rótulo interno", phone_number: null } };
+    const { cliente, consultas } = bancoFake({ agent_cases: [row], agent_case_events: [] });
+    const caso = await lerChamado(cliente, ORG, CASO_MEU, { visiveisPara: [CONV_MINHA] });
+    expect(caso?.contact_name).toBe("Nome do perfil");
+    expect(consultas.some((q) => q.colunas.includes("display_name"))).toBe(true);
+    expect(consultas.some((q) => q.colunas.includes("address_book_name"))).toBe(false);
+    expect(JSON.stringify(caso)).not.toContain("Rótulo interno");
+  });
+});

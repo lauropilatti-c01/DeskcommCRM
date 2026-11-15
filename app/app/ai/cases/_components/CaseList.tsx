@@ -29,7 +29,7 @@ export function CaseList() {
   // quebra com "Cannot read properties of null".
   const idDaUrl = useSearchParams()?.get("caso") ?? null;
   const [selectedId, setSelectedId] = useState<string | null>(idDaUrl);
-  const { data, isLoading } = useCases(tab);
+  const { data, isLoading, isError, refetch } = useCases(tab);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 gap-6">
@@ -42,7 +42,7 @@ export function CaseList() {
         <Tabs value={tab} onValueChange={(v) => setTab(v as "open" | "resolved")}>
           <TabsList>
             <TabsTrigger value="open">{t("Abertos")}{data ? ` (${data.open_count})` : ""}</TabsTrigger>
-            <TabsTrigger value="resolved">{t("Concluídos")}</TabsTrigger>
+            <TabsTrigger value="resolved">{t("Histórico")}</TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -51,11 +51,16 @@ export function CaseList() {
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />
           </div>
-        ) : !data || data.cases.length === 0 ? (
+        ) : isError || !data ? (
+          <div role="alert" className="space-y-2 p-3 text-sm">
+            <p>{t("Não foi possível carregar os casos.")}</p>
+            <Button variant="outline" onClick={() => void refetch()}>{t("Tentar novamente")}</Button>
+          </div>
+        ) : data.cases.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
             <Robot size={28} className="text-muted-foreground" aria-hidden />
             <p className="text-sm font-medium">
-              {tab === "open" ? t("Nenhum caso aberto") : t("Nenhum caso concluído")}
+              {tab === "open" ? t("Nenhum caso aberto") : t("Nenhum caso no histórico")}
             </p>
             <p className="text-xs text-muted-foreground">
               {tab === "open"
@@ -91,7 +96,7 @@ export function CaseList() {
             {t("Voltar")}
           </Button>
         ) : null}
-        <CaseDetail caseId={selectedId} />
+        <CaseDetail key={selectedId} caseId={selectedId} />
       </div>
     </div>
   );
@@ -121,8 +126,8 @@ function CaseRow({
           selected && "bg-accent-soft",
         )}
       >
-        <div className="flex w-full items-center justify-between gap-2">
-          <p className="truncate text-sm font-medium">{item.title}</p>
+        <div className="flex w-full flex-col items-start gap-2">
+          <p className="w-full break-words text-sm font-medium">{item.title}</p>
           <Badge variant={STATUS_BADGE_VARIANT[item.status]} className="shrink-0">
             {t(STATUS_LABEL[item.status])}
           </Badge>

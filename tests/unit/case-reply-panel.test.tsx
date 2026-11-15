@@ -35,14 +35,14 @@ describe("CaseReplyPanel", () => {
     renderWith("awaiting_lead");
 
     expect(screen.getByText(/aguardando o cliente responder/i)).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /responder e seguir/i })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /orientar a ia a responder/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Escolha uma ação" })).toBeDisabled();
     expect(screen.getByPlaceholderText(/escreva sua resposta/i)).toBeDisabled();
   });
 
   it("botão Enviar desabilitado com texto vazio, mesmo em awaiting_human", () => {
     renderWith("awaiting_human");
-    expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Escolha uma ação" })).toBeDisabled();
   });
 
   it("nenhuma ação vem pré-selecionada e o envio exige escolher uma", () => {
@@ -58,23 +58,23 @@ describe("CaseReplyPanel", () => {
     fireEvent.change(screen.getByPlaceholderText(/escreva sua resposta/i), {
       target: { value: "Preciso do e-mail do pedido" },
     });
-    expect(screen.getByRole("button", { name: "Enviar" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Escolha uma ação" })).toBeDisabled();
     expect(screen.getByText(/escolha uma das opções acima/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("radio", { name: /preciso de info do cliente/i }));
-    expect(screen.getByRole("button", { name: "Enviar" })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: /pedir informação ao cliente/i }));
+    expect(screen.getByRole("button", { name: "Pedir informação ao cliente" })).not.toBeDisabled();
   });
 
   it("enviar com ação need_lead_info chama o POST com {action, body} e invalida as queries", async () => {
     postMock.mockResolvedValue({ data: { status: "awaiting_lead" } });
     const { invalidateSpy } = renderWith("awaiting_human");
 
-    fireEvent.click(screen.getByRole("radio", { name: /preciso de info do cliente/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /pedir informação ao cliente/i }));
     fireEvent.change(screen.getByPlaceholderText(/escreva sua resposta/i), {
       target: { value: "Qual seu CPF?" },
     });
 
-    const sendBtn = screen.getByRole("button", { name: "Enviar" });
+    const sendBtn = screen.getByRole("button", { name: "Pedir informação ao cliente" });
     expect(sendBtn).not.toBeDisabled();
     fireEvent.click(sendBtn);
 
@@ -91,13 +91,15 @@ describe("CaseReplyPanel", () => {
     postMock.mockRejectedValue(new Error("conflito"));
     renderWith("awaiting_human");
 
-    fireEvent.click(screen.getByRole("radio", { name: /responder e seguir/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /orientar a ia a responder/i }));
     fireEvent.change(screen.getByPlaceholderText(/escreva sua resposta/i), {
       target: { value: "Concluído, avisei o cliente." },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Orientar a IA a responder" }));
 
     await waitFor(() => expect(showApiErrorMock).toHaveBeenCalled());
+    expect(screen.getByTestId("case-reply-body")).toHaveValue("Concluído, avisei o cliente.");
+    expect(screen.getByRole("radio", { name: /orientar a ia a responder/i })).toHaveAttribute("aria-checked", "true");
   });
 
   /**
@@ -105,11 +107,11 @@ describe("CaseReplyPanel", () => {
    * (`.../close`), corpo próprio (`{note}`, sem `action`) e rótulo próprio no
    * botão — "Enviar" seria mentira, porque nada é enviado a ninguém.
    */
-  it("encerrar sem avisar o cliente chama o POST /close com {note} e invalida as queries", async () => {
+  it("encerrar pendência sem mensagem chama o POST /close com {note} e invalida as queries", async () => {
     postMock.mockResolvedValue({ data: { status: "cancelled" } });
     const { invalidateSpy } = renderWith("awaiting_human");
 
-    fireEvent.click(screen.getByRole("radio", { name: /encerrar sem avisar o cliente/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /encerrar pendência sem mensagem/i }));
     fireEvent.change(
       screen.getByPlaceholderText(/por que este caso não precisa mais de resposta/i),
       { target: { value: "o cliente comprou em outra loja" } },
@@ -132,7 +134,7 @@ describe("CaseReplyPanel", () => {
   it("a nota do encerramento é obrigatória: sem texto o botão fica desabilitado", () => {
     renderWith("awaiting_human");
 
-    fireEvent.click(screen.getByRole("radio", { name: /encerrar sem avisar o cliente/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /encerrar pendência sem mensagem/i }));
     expect(screen.getByRole("button", { name: "Encerrar caso" })).toBeDisabled();
 
     fireEvent.change(

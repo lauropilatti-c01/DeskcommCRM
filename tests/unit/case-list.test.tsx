@@ -58,7 +58,7 @@ describe("CaseList", () => {
     render(wrap(<CaseList />));
 
     expect(screen.getByText("Cliente pede desconto acima do permitido")).toBeInTheDocument();
-    expect(screen.getByText("Aguardando você")).toBeInTheDocument();
+    expect(screen.getByText("Aguardando equipe")).toBeInTheDocument();
     expect(screen.getByText("Aguardando o cliente")).toBeInTheDocument();
     expect(screen.queryByText("awaiting_human")).not.toBeInTheDocument();
     expect(screen.queryByText("awaiting_lead")).not.toBeInTheDocument();
@@ -102,4 +102,13 @@ describe("CaseList", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pedido fictício case-2/ }));
     expect(screen.getByTestId("case-detail-selecionado")).toHaveTextContent("case-2");
   });
+});
+
+
+it("erro da fila nunca vira nenhum caso aberto", () => {
+  useCasesMock.mockReturnValue({ isLoading: false, isError: true, data: undefined, refetch: vi.fn() });
+  render(wrap(<CaseList />));
+  expect(screen.getByRole("alert")).toHaveTextContent("Não foi possível carregar os casos");
+  expect(screen.queryByText("Nenhum caso aberto")).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Histórico" })).toBeInTheDocument();
 });
