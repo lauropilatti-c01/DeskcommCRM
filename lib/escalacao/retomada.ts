@@ -43,10 +43,12 @@
  * estado volta intacto — silêncio, dono, `force_human` e autorização.
  *
  * A leitura sozinha não basta: a marca pode ser ligada entre ela e a escrita.
- * Por isso a PRIMEIRA escrita é a que limpa `force_human`, e ela carrega a
+ * No clique manual, a primeira escrita limpa `force_human` e carrega a
  * condição `ai_opt_out = false` no próprio UPDATE. Zero linhas = a marca está
  * ligada agora, e a função recusa antes de tocar em dono, silêncio ou
- * autorização. Se um passo seguinte falhar, a trava é restaurada.
+ * autorização. Se um passo manual seguinte falhar, a trava é restaurada.
+ * Na automática, a limpeza ocorre dentro do CAS transacional; a perdedora não
+ * escreve no contato nem compensa por cima de outra transação.
  *
  * Os dois caminhos passam por aqui: o botão da tela/tool e o cron
  * `handoff-devolucao` (chama esta MESMA função com `origem.automatica`).
@@ -127,6 +129,7 @@ interface ConversaRow {
   assignee_kind: string | null;
   bot_silenced_until: string | null;
   channel_session_id: string | null;
+  metadata?: Record<string, unknown> | null;
 }
 
 /** Janela de 24 h do WhatsApp com folga: mensagem do lead mais velha que isto não pede turno. */
@@ -141,7 +144,7 @@ export async function devolverAtendimentoAoAgente(
 
   const { data: convData, error: convErr } = await supabase
     .from("conversations")
-    .select("id, contact_id, status, assigned_to_user_id, assignee_kind, bot_silenced_until, channel_session_id")
+    .select("id, contact_id, status, assigned_to_user_id, assignee_kind, bot_silenced_until, channel_session_id, metadata")
     .eq("id", input.conversationId)
     .eq("organization_id", organizationId)
     .maybeSingle();
@@ -180,27 +183,30 @@ export async function devolverAtendimentoAoAgente(
     if (contato?.ai_opt_out === true) return recusarSempreHumano(input, conv.contact_id);
     travaEstavaLigada = contato?.force_human === true;
 
-    // (0b) A trava que ninguém soltava, AGORA a primeira escrita — e condicionada
-    // à marca no MESMO comando. Sem esta linha as outras não servem de nada: os
-    // três guards (worker nativo, harness, before-send) leem `force_human`.
-    // `ai_opt_out` é NOT NULL, então `= false` é o mesmo que `is not true`.
-    const { data: liberado, error: contatoErr } = await supabase
-      .from("contacts")
-      .update({ force_human: false })
-      .eq("id", conv.contact_id)
-      .eq("organization_id", organizationId)
-      .eq("ai_opt_out", false)
-      .select("id")
-      .maybeSingle();
-    if (contatoErr) {
-      logger.error("[escalacao.retomada] force_human não foi limpo", {
-        conversation_id: input.conversationId,
-        error: contatoErr.message,
-      });
-      return { ok: false, erro: "assignment_conflict", detalhe: contatoErr.message };
+    // A automática libera o contato dentro da transação que venceu o CAS.
+    if (!input.origem) {
+      // (0b) A trava que ninguém soltava, AGORA a primeira escrita — e condicionada
+      // à marca no MESMO comando. Sem esta linha as outras não servem de nada: os
+      // três guards (worker nativo, harness, before-send) leem `force_human`.
+      // `ai_opt_out` é NOT NULL, então `= false` é o mesmo que `is not true`.
+      const { data: liberado, error: contatoErr } = await supabase
+        .from("contacts")
+        .update({ force_human: false })
+        .eq("id", conv.contact_id)
+        .eq("organization_id", organizationId)
+        .eq("ai_opt_out", false)
+        .select("id")
+        .maybeSingle();
+      if (contatoErr) {
+        logger.error("[escalacao.retomada] force_human não foi limpo", {
+          conversation_id: input.conversationId,
+          error: contatoErr.message,
+        });
+        return { ok: false, erro: "assignment_conflict", detalhe: contatoErr.message };
+      }
+      // Zero linhas: a marca foi ligada depois da leitura acima. Nada mais é escrito.
+      if (!liberado) return recusarSempreHumano(input, conv.contact_id);
     }
-    // Zero linhas: a marca foi ligada depois da leitura acima. Nada mais é escrito.
-    if (!liberado) return recusarSempreHumano(input, conv.contact_id);
   }
 
   const jaEstavaComOAgente =
@@ -230,10 +236,7 @@ export async function devolverAtendimentoAoAgente(
       input.origem.automatica.visto,
       proximoStatus,
     );
-    if (falha) {
-      await restaurarTrava(deps, conv.contact_id, travaEstavaLigada);
-      return falha;
-    }
+    if (falha) return falha;
   } else {
   // (1) Solta o dono humano pela regra que já existe (UPDATE + evento de
   // atribuição na MESMA transação). `p_enforce_expected: false` porque soltar é
@@ -258,9 +261,13 @@ export async function devolverAtendimentoAoAgente(
   // null` (CHECK conversations_assignee_kind_coherence) — o filtro `.is(...)` é o
   // guarda otimista: se alguém assumiu entre o release e aqui, 0 linhas e a gente
   // reporta o conflito em vez de estourar a constraint.
-  const { data: atualizada, error: updErr } = await supabase
+  const metadataSemProtecao = conv.metadata?.c01_human_control
+    ? Object.fromEntries(Object.entries(conv.metadata).filter(([key]) => key !== "c01_human_control"))
+    : undefined;
+  let atualizacao = supabase
     .from("conversations")
     .update({
+      ...(metadataSemProtecao ? { metadata: metadataSemProtecao } : {}),
       bot_silenced_until: null,
       last_handoff_at: null,
       last_handoff_reason: null,
@@ -270,7 +277,10 @@ export async function devolverAtendimentoAoAgente(
     })
     .eq("id", input.conversationId)
     .eq("organization_id", organizationId)
-    .is("assigned_to_user_id", null)
+    .is("assigned_to_user_id", null);
+  // JSON completo só com comparação: não sobrescrever metadados concorrentes.
+  if (metadataSemProtecao) atualizacao = atualizacao.eq("metadata", JSON.stringify(conv.metadata));
+  const { data: atualizada, error: updErr } = await atualizacao
     .select("id")
     .maybeSingle();
   if (updErr || !atualizada) {

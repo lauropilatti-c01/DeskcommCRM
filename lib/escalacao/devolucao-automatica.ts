@@ -84,11 +84,21 @@ export interface ConversaEmHandoff {
   bot_silenced_until: string | null;
   last_handoff_at: string | null;
   last_outbound_at: string | null;
+  last_inbound_at?: string | null;
+  metadata?: Record<string, unknown> | null;
   status_changed_at: string | null;
   /** Opcional: os dublês antigos não o trazem. */
   last_handoff_reason?: string | null;
   /** Opcional pelo mesmo motivo; vai no estado visto da troca automática. */
   assigned_to_user_name?: string | null;
+}
+
+/** A marca pertence à atribuição, nunca ao contato nem a uma atribuição futura. */
+function cancelamentoDaAtribuicaoAtual(c: Pick<ConversaEmHandoff, "assigned_to_user_id" | "assigned_at" | "metadata">): string | null {
+  const marca = c.metadata?.c01_human_control as Record<string, unknown> | null | undefined;
+  return c.assigned_to_user_id !== null && c.assigned_at !== null &&
+    marca?.assigned_to_user_id === c.assigned_to_user_id && marca?.assigned_at === c.assigned_at &&
+    typeof marca?.cancelled_at === "string" ? marca.cancelled_at : null;
 }
 
 /**
@@ -127,6 +137,7 @@ export function ultimoSinalHumanoMs(c: ConversaEmHandoff): number | null {
     epoch(c.last_handoff_at),
     epoch(c.assigned_at),
     epoch(c.last_outbound_at),
+    epoch(cancelamentoDaAtribuicaoAtual(c)),
   ].filter((t): t is number => t !== null);
   if (candidatos.length === 0) {
     // Sem carimbo de passagem nem de saída: o único relógio que sobra é o da

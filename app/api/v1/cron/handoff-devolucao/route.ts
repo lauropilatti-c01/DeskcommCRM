@@ -266,7 +266,7 @@ export async function devolverHandoffsVencidos(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, last_handoff_reason, assigned_to_user_name",
+      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, last_handoff_reason, assigned_to_user_name, last_inbound_at, metadata",
     )
     .in("organization_id", orgIds)
     .in("status", ["open", "pending", "claimed", "ai_handling"])
@@ -348,6 +348,8 @@ export async function devolverHandoffsVencidos(
               last_handoff_at: conversa.last_handoff_at,
               last_handoff_reason: conversa.last_handoff_reason ?? null,
               last_outbound_at: conversa.last_outbound_at,
+              last_inbound_at: conversa.last_inbound_at ?? null,
+              human_control: conversa.metadata?.c01_human_control ?? null,
             },
           },
         },

@@ -207,3 +207,26 @@ describe("selecionarVencidas — o lote", () => {
     ]);
   });
 });
+
+
+describe("C01: cancelamento preserva a atribuição atual", () => {
+  const atribuicao = { assigned_to_user_id: "atendente", assigned_at: min(90) };
+  const metadata = { c01_human_control: { ...atribuicao, case_id: "caso", cancelled_at: min(5) } };
+  it("cancelar conta como sinal humano, sem depender de caso aberto", () => {
+    expect(avaliarDevolucao(conversa({ ...atribuicao, metadata } as Partial<ConversaEmHandoff>), selecao()))
+      .toEqual({ devolver: false, motivo: "dentro_do_prazo" });
+  });
+  it("passado o prazo do cancelamento, volta a ser elegível", () => {
+    const metadata = { c01_human_control: { ...atribuicao, cancelled_at: min(61) } };
+    expect(avaliarDevolucao(conversa({ ...atribuicao, metadata }), selecao()))
+      .toEqual({ devolver: true, minutos: 60 });
+    expect(avaliarDevolucao(conversa({ ...atribuicao, metadata, last_outbound_at: min(5) }), selecao()))
+      .toEqual({ devolver: false, motivo: "dentro_do_prazo" });
+  });
+  it("nova atribuição invalida a proteção; não é opt-out permanente", () => {
+    for (const mudanca of [{ assigned_to_user_id: "outra" }, { assigned_at: min(80) }]) {
+      expect(avaliarDevolucao(conversa({ ...atribuicao, ...mudanca, metadata } as Partial<ConversaEmHandoff>), selecao()))
+        .toEqual({ devolver: true, minutos: 60 });
+    }
+  });
+});

@@ -211,6 +211,7 @@ const VISTO = {
   last_handoff_at: null,
   last_handoff_reason: null,
   last_outbound_at: "2026-11-09T14:05:00.000000+00:00",
+  last_inbound_at: null,
 };
 
 /**
@@ -225,6 +226,7 @@ function fazerPool(r: { linhaComoVista?: boolean; casoAberto?: boolean; falhaNaT
     if (t.startsWith("select public.fn_service_lock")) return "lock";
     if (t.endsWith("for update")) return "trava";
     if (t.includes("from public.agent_cases")) return "caso";
+    if (t.startsWith("update public.contacts")) return "contato";
     if (t.startsWith("update public.conversations")) return "troca";
     if (t.startsWith("insert into public.conversation_assignment_events")) return "historico";
     return t;
@@ -414,7 +416,7 @@ describe("devolver o atendimento ao agente", () => {
     expect(res.ok).toBe(true);
     // (C01) Sem o release do clique: trava, caso, troca e histórico numa transação só.
     expect(cap.rpc.some((r) => r.fn === "fn_conversation_assign")).toBe(false);
-    expect(comandos).toEqual(["begin", "lock", "trava", "caso", "troca", "historico", "commit", "release"]);
+    expect(comandos).toEqual(["begin", "lock", "trava", "caso", "contato", "troca", "historico", "commit", "release"]);
     expect(cap.updates.some((u) => u.tabela === "conversations")).toBe(false);
 
     // A autorização do contato entra como REGRA DE AUTOMAÇÃO, não como
@@ -438,8 +440,8 @@ describe("devolver o atendimento ao agente", () => {
       expect(cap.rpc).toEqual([]);
       expect(cap.inserts).toEqual([]);
       expect(cap.updates.some((u) => u.tabela === "conversations")).toBe(false);
-      // a trava do contato volta como estava
-      expect(cap.updates.filter((u) => u.tabela === "contacts").at(-1)?.valores).toEqual({ force_human: true });
+      // A automática não escreve fora da transação nem compensa por cima de uma vencedora.
+      expect(cap.updates.filter((u) => u.tabela === "contacts")).toEqual([]);
     };
 
     it("a linha não está como o cron viu (assumiu, transferiu ou respondeu): rollback, nada muda", async () => {
@@ -465,7 +467,7 @@ describe("devolver o atendimento ao agente", () => {
       const { pool, comandos } = fazerPool({ falhaNaTroca: "deadlock detected" });
       const res = await retomar(cenarioComAtendimentoHumano(contato), cap, cron, automatica, pool);
       expect(res).toEqual({ ok: false, erro: "assignment_conflict", detalhe: "deadlock detected" });
-      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "troca", "rollback", "release"]);
+      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "contato", "troca", "rollback", "release"]);
       nadaSaiu(cap);
     });
 
@@ -480,7 +482,7 @@ describe("devolver o atendimento ao agente", () => {
         pool,
       );
       expect(res.ok).toBe(true);
-      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "troca", "commit", "release"]);
+      expect(comandos).toEqual(["begin", "lock", "trava", "caso", "contato", "troca", "commit", "release"]);
     });
 
     it("automática sem o estado visto ou sem a conexão direta: nada é escrito", async () => {

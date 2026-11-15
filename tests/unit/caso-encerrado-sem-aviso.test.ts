@@ -25,6 +25,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+import { conversasVisiveisDosCasos } from "@/lib/escalacao/chamados";
 import { requireRole } from "@/lib/auth/require-role";
 import { requireSupportWrite } from "@/lib/impersonate/support";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
@@ -35,6 +36,8 @@ import { audit } from "@/lib/audit";
 import { fail } from "@/lib/api/wrappers";
 import { ROLE_RANK, type AuthUser, type Role } from "@/lib/auth/types";
 
+vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => ({})) }));
+vi.mock("@/lib/escalacao/chamados", () => ({ conversasVisiveisDosCasos: vi.fn(async () => ["conv"]) }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: vi.fn() }));
 // A guarda de impersonação tem testemunho próprio (`lib/impersonate/*`). Aqui ela
 // entra dublada porque `loadAuthUser()` depende de sessão Supabase, que este
@@ -87,9 +90,10 @@ function makePoolStub(opts: { status?: string | null; encerrou?: boolean } = {})
   const encerrou = opts.encerrou ?? true;
 
   const responder = (sql: string) => {
-    if (sql.includes("select status from agent_cases")) {
-      return { rows: status === null ? [] : [{ status }], rowCount: status === null ? 0 : 1 };
+    if (sql.includes("select ac.status, ac.conversation_id")) {
+      return { rows: status === null ? [] : [{ status, conversation_id: "conv", contact_id: "contact" }], rowCount: status === null ? 0 : 1 };
     }
+    if (sql.includes("for update")) return { rows: [{ id: "conv" }], rowCount: 1 };
     // O statement do encerramento (update + insert do evento) só "fecha" quando
     // a transição casa — `encerrou: false` simula a corrida perdida.
     if (sql.includes("insert into agent_case_events")) {
@@ -287,5 +291,25 @@ describe("POST /api/v1/ai/cases/:id/close — encerrar sem avisar o cliente", ()
 
     expect(res.status).toBe(403);
     expect(pool.query).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("S7a: autorização do encerramento", () => {
+  it("caso invisível retorna 404 antes de tocar no pool privilegiado", async () => {
+    session("agent");
+    vi.mocked(conversasVisiveisDosCasos).mockResolvedValueOnce([]);
+    const { POST } = await importarRota();
+    const res = await POST(closeReq({ note: NOTA }), { params: Promise.resolve({ id: CASE_ID }) });
+    expect(res.status).toBe(404);
+    expect(getRequestPool).not.toHaveBeenCalled();
+  });
+  it("falha ao conferir visibilidade retorna 503, sem escrita", async () => {
+    session("agent");
+    vi.mocked(conversasVisiveisDosCasos).mockRejectedValueOnce(new Error("sessão indisponível"));
+    const { POST } = await importarRota();
+    const res = await POST(closeReq({ note: NOTA }), { params: Promise.resolve({ id: CASE_ID }) });
+    expect(res.status).toBe(503);
+    expect(getRequestPool).not.toHaveBeenCalled();
   });
 });
