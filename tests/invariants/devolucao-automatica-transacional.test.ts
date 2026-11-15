@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { encerrarCasoPreservandoAtendimento } from "@/lib/escalacao/encerramento-sem-retomada";
 import { transferirSeNadaMudou, type EstadoVisto } from "@/lib/escalacao/troca-automatica";
 
 import { GOV_AGENT_A, GOV_AGENT_B, GOV_ORG, GOV_SESSION, seedGov } from "./gov-helpers";
@@ -66,7 +67,8 @@ async function lerVisto(conversation: string): Promise<EstadoVisto> {
             to_json(bot_silenced_until)#>>'{}' as bot_silenced_until,
             to_json(last_handoff_at)#>>'{}' as last_handoff_at,
             last_handoff_reason,
-            to_json(last_outbound_at)#>>'{}' as last_outbound_at
+            to_json(last_outbound_at)#>>'{}' as last_outbound_at,
+            to_json(last_inbound_at)#>>'{}' as last_inbound_at
        from conversations where id = $1`,
     [conversation],
   );
@@ -276,4 +278,101 @@ describe("C01: troca da devolução automática no banco", () => {
     expect(await trocar(pool, c, await lerVisto(c.conversation))).toEqual({ ok: false, erro: "assignment_conflict" });
     expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A });
   });
+});
+
+
+describe("S7a: snapshot e concorrência da mesma transição", () => {
+  it("inbound posterior à seleção impede a troca e preserva todas as travas", async () => {
+    const c = await conversaComAtendente();
+    const visto = await lerVisto(c.conversation);
+    await pool.query("update contacts set force_human = true where id = $1", [c.contact]);
+    await pool.query("select fn_mark_conversation_message($1, 'inbound', 'nova pergunta', now())", [c.conversation]);
+    expect(await trocar(pool, c, visto)).toMatchObject({ erro: "assignment_conflict" });
+    expect(await linha(c.conversation)).toMatchObject({ assigned_to_user_id: GOV_AGENT_A, assignee_kind: "user", silencio: "infinity" });
+    expect((await pool.query("select force_human from contacts where id = $1", [c.contact])).rows[0].force_human).toBe(true);
+    expect((await pool.query("select count(*)::int n from conversation_assignment_events where conversation_id=$1 and reason='release'", [c.conversation])).rows[0].n).toBe(0);
+  });
+  it("duas transações com a mesma foto produzem uma única soltura", async () => {
+    const c = await conversaComAtendente();
+    const visto = await lerVisto(c.conversation);
+    const resultados = await Promise.all([trocar(pool, c, visto), trocar(pool, c, visto)]);
+    expect(resultados.filter(r => r === null)).toHaveLength(1);
+    expect(resultados.filter(r => r?.erro === "assignment_conflict")).toHaveLength(1);
+    expect((await pool.query("select count(*)::int n from conversation_assignment_events where conversation_id=$1 and reason='release'", [c.conversation])).rows[0].n).toBe(1);
+  });
+});
+
+
+describe("S7a: cancelar disputa os mesmos locks da devolução", () => {
+  async function caso(conversation: string) {
+    return (await pool.query("insert into agent_cases(organization_id,conversation_id,title,summary,blocker) values($1,$2,'Teste','Resumo','Bloqueio') returning id", [GOV_ORG, conversation])).rows[0].id as string;
+  }
+  it("cancelamento ganha primeiro: devolução espera e aborta pela marca nova", async () => {
+    const c = await conversaComAtendente();
+    const caseId = await caso(c.conversation), visto = await lerVisto(c.conversation);
+    const b = await pool.connect();
+    let troca: ReturnType<typeof acompanhar> | undefined;
+    try {
+      await b.query("begin");
+      expect(await encerrarCasoPreservandoAtendimento(b, GOV_ORG, caseId, GOV_AGENT_A, "Já resolvido", c.conversation, c.contact)).toBe(true);
+      troca = acompanhar(trocar(pool, c, visto));
+      await esperarTravarOuTerminar("fn_service_lock", troca);
+      expect(troca.terminou).toBe(false);
+      await b.query("commit");
+      expect(await troca.p).toMatchObject({ erro: "assignment_conflict" });
+      expect((await linha(c.conversation)).assigned_to_user_id).toBe(GOV_AGENT_A);
+    } finally { await devolver(b); if (troca) await troca.p; }
+  });
+  it("devolução chega primeiro, mas o caso aberto a impede; cancelamento continua humano", async () => {
+    const c = await conversaComAtendente();
+    const caseId = await caso(c.conversation), visto = await lerVisto(c.conversation);
+    const pausa = poolQuePara("from public.agent_cases");
+    const troca = acompanhar(trocar(pausa.p, c, visto));
+    await pausa.parada;
+    const b = await pool.connect();
+    const fechamento = acompanhar((async () => {
+      await b.query("begin");
+      const ok = await encerrarCasoPreservandoAtendimento(b, GOV_ORG, caseId, GOV_AGENT_A, "Já resolvido", c.conversation, c.contact);
+      await b.query("commit");
+      return ok;
+    })());
+    try {
+      await esperarTravarOuTerminar("fn_service_lock", fechamento);
+      expect(fechamento.terminou).toBe(false);
+      pausa.soltar();
+      expect(await troca.p).toMatchObject({ erro: "assignment_conflict" });
+      expect(await fechamento.p).toBe(true);
+      expect((await linha(c.conversation)).assigned_to_user_id).toBe(GOV_AGENT_A);
+    } finally { pausa.soltar(); await troca.p; await fechamento.p; await devolver(b); }
+  });
+  it("falha depois da marca desfaz cancelamento, nota, sino e metadados no rollback", async () => {
+    const c = await conversaComAtendente();
+    const caseId = await caso(c.conversation);
+    const aviso = (await pool.query("insert into agent_inbox_items(organization_id,kind,severity,title,body,ref_kind,ref_id,status) values($1,'other','warn','Teste','Corpo','agent_case',$2,'open') returning id", [GOV_ORG, caseId])).rows[0].id;
+    const b = await pool.connect();
+    try {
+      await b.query("begin");
+      const db = { query: async (sql: string, args?: unknown[]) => {
+        const r = await b.query(sql, args);
+        if (sql.includes("set metadata =")) throw new Error("falha injetada depois da marca");
+        return r;
+      }};
+      await expect(encerrarCasoPreservandoAtendimento(db, GOV_ORG, caseId, GOV_AGENT_A, "Nota", c.conversation, c.contact)).rejects.toThrow("falha injetada");
+      await b.query("rollback");
+      expect((await pool.query("select status from agent_cases where id=$1", [caseId])).rows[0].status).toBe("awaiting_human");
+      expect((await pool.query("select count(*)::int n from agent_case_events where case_id=$1 and kind='cancelled'", [caseId])).rows[0].n).toBe(0);
+      expect((await pool.query("select status from agent_inbox_items where id=$1", [aviso])).rows[0].status).toBe("open");
+      expect((await pool.query("select metadata from conversations where id=$1", [c.conversation])).rows[0].metadata?.c01_human_control).toBeUndefined();
+    } finally { await devolver(b); }
+  });
+});
+
+
+it("S7a: opt-out ligado depois da seleção impede liberar contato e conversa", async () => {
+  const c = await conversaComAtendente();
+  const visto = await lerVisto(c.conversation);
+  await pool.query("update contacts set force_human=true, ai_opt_out=true where id=$1", [c.contact]);
+  expect(await trocar(pool, c, visto)).toMatchObject({ erro: "contato_sempre_humano" });
+  expect((await linha(c.conversation)).assigned_to_user_id).toBe(GOV_AGENT_A);
+  expect((await pool.query("select force_human from contacts where id=$1", [c.contact])).rows[0].force_human).toBe(true);
 });

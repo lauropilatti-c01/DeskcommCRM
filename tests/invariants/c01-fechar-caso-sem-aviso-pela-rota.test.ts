@@ -14,6 +14,8 @@ import pg from "pg";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { avaliarDevolucao } from "@/lib/escalacao/devolucao-automatica";
+import { transferirSeNadaMudou } from "@/lib/escalacao/troca-automatica";
 import { fail } from "@/lib/api/wrappers";
 import { ROLE_RANK, type AuthUser, type Role } from "@/lib/auth/types";
 
@@ -36,6 +38,8 @@ vi.mock("@/lib/agent-engine/db/request-pool", () => ({
     },
   }),
 }));
+vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => ({})) }));
+vi.mock("@/lib/escalacao/chamados", () => ({ conversasVisiveisDosCasos: vi.fn(async () => [CONVERSA]) }));
 vi.mock("@/lib/impersonate/support", () => ({ requireSupportWrite: vi.fn(async () => null) }));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn(async () => undefined) }));
 vi.mock("@/lib/auth/require-role", () => ({
@@ -164,5 +168,34 @@ describe("(C01) POST /api/v1/ai/cases/:id/close no banco real", () => {
     expect(e.jobs).toBe(0);
     const { rows } = await pool.query<{ status: string }>(`select status from agent_inbox_items where id = $1`, [AVISO]);
     expect(rows[0]?.status).toBe("open");
+  });
+});
+
+
+describe("S7a: cancelamento preserva o humano pelo prazo atual", () => {
+  it("cancela sem despacho; snapshot antigo perde; prazo vence e só uma troca acontece", async () => {
+    const caseId = await casoAberto();
+    await pool.query("select fn_conversation_assign($1,$2,$3,'claim',null,false)", [GOV_ORG, CONVERSA, GOV_AGENT_A]);
+    await pool.query("update conversations set assigned_at=now()-interval '2 hours', last_outbound_at=now()-interval '1 hour' where id=$1", [CONVERSA]);
+    const foto = async () => (await pool.query("select to_json(c) as c from conversations c where id=$1", [CONVERSA])).rows[0].c;
+    const antes = await foto();
+    expect(await fechar(caseId, GOV_AGENT_A, { note: "já tratei com o cliente" })).toBe(200);
+    const depois = await foto();
+    expect(depois.assigned_to_user_id).toBe(antes.assigned_to_user_id);
+    expect(depois.assigned_at).toBe(antes.assigned_at);
+    expect(depois.last_outbound_at).toBe(antes.last_outbound_at);
+    expect(depois.metadata.c01_human_control).toMatchObject({ case_id: caseId, assigned_to_user_id: GOV_AGENT_A, assigned_at: antes.assigned_at });
+    expect((await estado(caseId)).jobs).toBe(0);
+    expect((await pool.query("select count(*)::int n from event_log where entity_id=$1 and event_type='ai.handoff_resolved'", [CONVERSA])).rows[0].n).toBe(0);
+    const sel = { prazoPorOrg: new Map([[GOV_ORG, 10]]), sessoesComAgente: new Map([[GOV_ORG, new Set([GOV_SESSION])]]), conversasComCasoAberto: new Set<string>(), agoraMs: Date.now() };
+    expect(avaliarDevolucao(depois, sel)).toEqual({ devolver: false, motivo: "dentro_do_prazo" });
+    expect(await transferirSeNadaMudou(pool, GOV_ORG, CONVERSA, CONTATO, antes, "ai_handling"))
+      .toMatchObject({ erro: "assignment_conflict" });
+    // Passa o relógio lógico; a marca e o snapshot continuam os mesmos.
+    expect(avaliarDevolucao(depois, { ...sel, agoraMs: Date.now()+11*60_000 })).toEqual({ devolver: true, minutos: 10 });
+    const visto = { ...depois, human_control: depois.metadata.c01_human_control };
+    const resultados = await Promise.all([1, 2].map(() => transferirSeNadaMudou(pool, GOV_ORG, CONVERSA, CONTATO, visto, "ai_handling")));
+    expect(resultados.filter(r => r === null)).toHaveLength(1);
+    expect((await foto()).metadata.c01_human_control).toBeUndefined();
   });
 });

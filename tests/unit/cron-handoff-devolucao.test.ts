@@ -324,6 +324,8 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
             last_handoff_at: (banco.conversations[0] as { last_handoff_at: string }).last_handoff_at,
             last_handoff_reason: null,
             last_outbound_at: null,
+            last_inbound_at: null,
+            human_control: null,
           },
         },
       },

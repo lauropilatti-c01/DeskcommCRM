@@ -23,6 +23,8 @@ import { requireSupportWrite } from "@/lib/impersonate/support";
  *     o próximo atendente não sabe por que o caso morreu);
  *   - os avisos do sino do caso (`agent_inbox_items.ref_id`) resolvidos no
  *     MESMO commit — sem isso a Central segue cobrando uma decisão já tomada;
+ *   - com humano atribuído, cancelamento registrado como sinal humano para o
+ *     prazo já configurado, no mesmo commit, sem mudar a atribuição;
  *   - ZERO job enfileirado, ZERO handoff, ZERO mensagem ao cliente. Não é
  *     omissão: é o nome da ação. A rota não importa `enqueueJob`,
  *     `performHumanHandoff` nem `avisarLeadDoCrm` — quem for acrescentar um
@@ -38,7 +40,9 @@ import { randomUUID } from "node:crypto";
 import { type NextRequest } from "next/server";
 import { z } from "zod";
 
-import { encerrarChamadoPelaPessoa } from "@/lib/agent-engine/agent/human-cases";
+import { encerrarCasoPreservandoAtendimento } from "@/lib/escalacao/encerramento-sem-retomada";
+import { createClient } from "@/lib/supabase/server";
+import { conversasVisiveisDosCasos } from "@/lib/escalacao/chamados";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { audit } from "@/lib/audit";
 import { ok, fail } from "@/lib/api/wrappers";
@@ -91,6 +95,14 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
   }
   const { note } = parsed.data;
 
+  let conversasVisiveis: string[];
+  try {
+    conversasVisiveis = await conversasVisiveisDosCasos(await createClient(), org.orgId, { caseId });
+  } catch {
+    return fail("unavailable", t("Não foi possível conferir o acesso ao caso."), 503, { requestId });
+  }
+  if (conversasVisiveis.length === 0) return fail("not_found", t("Caso não encontrado."), 404, { requestId });
+
   let pool;
   try {
     pool = getRequestPool();
@@ -100,9 +112,11 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
     });
   }
 
-  const { rows } = await pool.query<{ status: string }>(
-    `select status from agent_cases where organization_id = $1 and id = $2`,
-    [org.orgId, caseId],
+  const { rows } = await pool.query<{ status: string; conversation_id: string; contact_id: string | null }>(
+    `select ac.status, ac.conversation_id, conv.contact_id from agent_cases ac
+       join conversations conv on conv.id = ac.conversation_id and conv.organization_id = ac.organization_id
+      where ac.organization_id = $1 and ac.id = $2 and conv.id = any($3::uuid[])`,
+    [org.orgId, caseId, conversasVisiveis],
   );
   const caseRow = rows[0];
   if (caseRow === undefined) {
@@ -128,7 +142,7 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
   let encerrado: boolean;
   try {
     await client.query("begin");
-    encerrado = await encerrarChamadoPelaPessoa(client, org.orgId, caseId, user.id, note);
+    encerrado = await encerrarCasoPreservandoAtendimento(client, org.orgId, caseId, user.id, note, caseRow.conversation_id, caseRow.contact_id);
     if (encerrado) await client.query("commit");
     else await client.query("rollback");
   } catch (err) {

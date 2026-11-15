@@ -8,7 +8,7 @@
  * contato (`fn_service_lock`, advisory da transação), depois a linha da conversa.
  *
  * 1. trava a linha (`FOR UPDATE`) só se ela está como o cron a viu (dono, nome, hora
- *    de assumir, última saída, passagem, silêncio, status). Quem assumiu, transferiu ou
+ *    de assumir, última entrada e saída, passagem, silêncio, status). Quem assumiu, transferiu ou
  *    respondeu mudou uma dessas colunas: 0 linhas, rollback, nada muda;
  * 2. com a linha travada, confere caso aberto num comando novo (foto nova em READ
  *    COMMITTED). A única entrada em `CASOS_QUE_SEGURAM` é o INSERT de caso, e todo
@@ -37,6 +37,8 @@ export interface EstadoVisto {
   last_handoff_at: string | null;
   last_handoff_reason: string | null;
   last_outbound_at: string | null;
+  last_inbound_at: string | null;
+  human_control?: unknown;
 }
 
 /** null = a troca ficou. Sem detalhe = corrida esperada (alguém agiu ou há caso aberto). */
@@ -47,7 +49,7 @@ export async function transferirSeNadaMudou(
   contactId: string | null,
   visto: EstadoVisto,
   proximoStatus: string,
-): Promise<{ ok: false; erro: "assignment_conflict"; detalhe?: string } | null> {
+): Promise<{ ok: false; erro: "assignment_conflict" | "contato_sempre_humano"; detalhe?: string } | null> {
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -66,6 +68,9 @@ export async function transferirSeNadaMudou(
           and last_handoff_at is not distinct from $9::timestamptz
           and last_handoff_reason is not distinct from $10
           and last_outbound_at is not distinct from $11::timestamptz
+          and last_inbound_at is not distinct from $12::timestamptz
+          and contact_id is not distinct from $13::uuid
+          and (metadata->'c01_human_control') is not distinct from $14::jsonb
         for update`,
       [
         conversationId,
@@ -79,6 +84,9 @@ export async function transferirSeNadaMudou(
         visto.last_handoff_at,
         visto.last_handoff_reason,
         visto.last_outbound_at,
+        visto.last_inbound_at,
+        contactId,
+        visto.human_control == null ? null : JSON.stringify(visto.human_control),
       ],
     );
     if (travada.rowCount === 0) {
@@ -95,11 +103,25 @@ export async function transferirSeNadaMudou(
       await client.query("rollback");
       return { ok: false, erro: "assignment_conflict" };
     }
+    // Só a vencedora libera o contato. Rollback não pode restaurar force_human
+    // por cima de uma devolução concorrente que já ganhou.
+    if (contactId !== null) {
+      const contato = await client.query(
+        `update public.contacts set force_human = false
+          where organization_id = $1 and id = $2 and ai_opt_out = false returning id`,
+        [organizationId, contactId],
+      );
+      if (contato.rowCount === 0) {
+        await client.query("rollback");
+        return { ok: false, erro: "contato_sempre_humano" };
+      }
+    }
     await client.query(
       `update public.conversations
           set assigned_to_user_id = null, assigned_to_user_name = null, assigned_at = null,
               unread_count_for_assignee = 0, bot_silenced_until = null,
               last_handoff_at = null, last_handoff_reason = null,
+              metadata = coalesce(metadata, '{}'::jsonb) - 'c01_human_control',
               assignee_kind = 'ai', status = $3, status_changed_at = now(), updated_at = now()
         where id = $1 and organization_id = $2`,
       [conversationId, organizationId, proximoStatus],
