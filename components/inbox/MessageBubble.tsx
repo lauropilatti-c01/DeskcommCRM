@@ -34,6 +34,8 @@ interface Props {
   message: Message;
   searchMatch?: boolean;
   debugCitations?: boolean;
+  /** Contextos de consulta não oferecem mutações, inclusive abrir/criar contato. */
+  readOnly?: boolean;
   /** Escolher esta mensagem para responder "em cima" dela. */
   onResponder?: (m: Message) => void;
   /** A mensagem citada por ESTA, quando houver — desenha o fio. */
@@ -73,6 +75,7 @@ function AckIndicator({ status, t }: { status: string; t: (texto: string) => str
 export function MessageBubble({
   message,
   searchMatch = false,
+  readOnly = false,
   debugCitations,
   onResponder,
   citada,
@@ -144,7 +147,7 @@ export function MessageBubble({
     && agora - new Date(message.sent_at).getTime() <= 15 * 60 * 1000;
   const podeApagar = enviadaPeloAtendente && Boolean(onApagar);
   const podeOcultar = !isOutbound && !apagada && Boolean(ocultaNoCrm ? onRestaurar : onOcultar);
-  const temMenu = Boolean(onResponder || (podeEditar && onEditar) || podeApagar || podeOcultar);
+  const temMenu = !readOnly && Boolean(onResponder || (podeEditar && onEditar) || podeApagar || podeOcultar);
   const aiGenerated = isAiGeneratedMessage(message.metadata);
   const citations = extractCitations(message.metadata);
   const showCitationButton =
@@ -421,7 +424,7 @@ export function MessageBubble({
 
             {isContact && !hasMedia && !mediaExpirada && (
               <div className={cn(message.body && isContact && "mb-1")}>
-                <ContactCard message={message} />
+                <ContactCard message={message} readOnly={readOnly} />
               </div>
             )}
 

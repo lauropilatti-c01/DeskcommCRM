@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import type * as UseCasesModule from "@/hooks/ai/useCases";
@@ -33,6 +33,10 @@ vi.mock("@/hooks/ai/useCaseChat", () => ({
     error: null,
   }),
   useAskCase: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+}));
+
+vi.mock("@/hooks/inbox/useMessagesRealtime", () => ({
+  useMessagesRealtime: () => ({ data: { pages: [{ data: [] }] }, isLoading: false, isError: false, refetch: vi.fn() }),
 }));
 
 import { CaseDetail } from "@/app/app/ai/cases/_components/CaseDetail";
@@ -93,7 +97,7 @@ describe("CaseDetail", () => {
     useCaseMock.mockReturnValue({ isLoading: false, data: BASE_CASE });
     render(wrap(<CaseDetail caseId="case-1" />));
 
-    expect(screen.getByText("O que o cliente precisa")).toBeInTheDocument();
+    expect(screen.getByText("Pedido da IA")).toBeInTheDocument();
     expect(screen.getByText(BASE_CASE.summary)).toBeInTheDocument();
     expect(screen.getByText("Por que a IA travou")).toBeInTheDocument();
     expect(screen.getByText(BASE_CASE.blocker)).toBeInTheDocument();
@@ -129,7 +133,7 @@ describe("CaseDetail", () => {
     /**
      * Dois e2e obrigatórios acham o painel de decisão por localizador frouxo:
      * `page.locator("textarea").first()` (escalacao-ciclo.spec.ts:194) e
-     * `getByRole("button", { name: "Enviar", exact: true })`
+     * `getByRole("button", { name: "Escolha uma ação", exact: true })`
      * (encerramento-atendimento.spec.ts:226,249).
      *
      * Se o chat subir no DOM, o `.first()` passa a pegar o campo do chat e a
@@ -146,6 +150,33 @@ describe("CaseDetail", () => {
     expect(campos[0]).toHaveAttribute("placeholder", "Escreva sua resposta para a IA...");
     expect(campos[1]).toHaveAttribute("placeholder", "Pergunte à IA sobre este caso…");
 
-    expect(screen.getAllByRole("button", { name: "Enviar" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Escolha uma ação" })).toHaveLength(1);
+  });
+});
+
+
+describe("Casos com contexto e estado verdadeiro", () => {
+  it("mostra o título completo e conversa incorporada sem compositor", () => {
+    useCaseMock.mockReturnValue({ isLoading: false, data: BASE_CASE });
+    render(wrap(<CaseDetail caseId="case-1" />));
+    expect(screen.getByText(BASE_CASE.title)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Conversa e anexos" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assumir" })).not.toBeInTheDocument();
+  });
+  it("falha de consulta tem recuperação, não skeleton infinito", () => {
+    const refetch = vi.fn();
+    useCaseMock.mockReturnValue({ isLoading: false, isError: true, data: undefined, refetch });
+    render(wrap(<CaseDetail caseId="case-1" />));
+    expect(screen.getByRole("alert")).toHaveTextContent("Não foi possível carregar este caso");
+    fireEvent.click(screen.getByRole("button", { name: "Tentar novamente" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+  it("trocar de caso não transporta orientação nem ação anterior", () => {
+    useCaseMock.mockReturnValue({ isLoading: false, data: BASE_CASE });
+    const { rerender } = render(wrap(<CaseDetail caseId="case-1" />));
+    fireEvent.change(screen.getByTestId("case-reply-body"), { target: { value: "Só para A" } });
+    useCaseMock.mockReturnValue({ isLoading: false, data: { ...BASE_CASE, id: "case-2" } });
+    rerender(wrap(<CaseDetail caseId="case-2" />));
+    expect(screen.getByTestId("case-reply-body")).toHaveValue("");
   });
 });

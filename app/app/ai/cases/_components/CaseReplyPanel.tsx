@@ -1,15 +1,11 @@
 "use client";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { showApiError } from "@/components/feedback/ApiErrorToast";
-import {
-  useCloseCaseWithoutReply,
-  useReplyCase,
-  type CaseStatus,
-} from "@/hooks/ai/useCases";
+import { useCloseCaseWithoutReply, useReplyCase, type CaseStatus } from "@/hooks/ai/useCases";
 import {
   CASE_ACTIONS,
   CASE_CLOSE_WITHOUT_REPLY,
@@ -31,6 +27,7 @@ import { useT } from "@/hooks/i18n/useT";
  */
 export function CaseReplyPanel({ caseId, status }: { caseId: string; status: CaseStatus }) {
   const t = useT();
+  const fieldId = useId();
   // Sem pré-seleção de propósito: as ações têm efeitos muito diferentes (duas
   // delas FECHAM o caso) e não há desfazer. Um default marcado faria quem digitou
   // pensando em "pedir info ao cliente" encerrar o caso sem perceber.
@@ -43,6 +40,14 @@ export function CaseReplyPanel({ caseId, status }: { caseId: string; status: Cas
   const disabledReason = CASE_REPLY_DISABLED_REASON[status];
   const semAviso = action === CASE_CLOSE_WITHOUT_REPLY.action;
   const pendente = reply.isPending || encerrar.isPending;
+  const chosen = [...CASE_ACTIONS, CASE_CLOSE_WITHOUT_REPLY].find((opt) => opt.action === action);
+  const fieldLabel = semAviso
+    ? t("Motivo do encerramento")
+    : action === "need_lead_info"
+      ? t("Informação que falta")
+      : action === "escalate"
+        ? t("Motivo do encaminhamento")
+        : t("Orientação para a IA");
   const canSubmit = !disabled && action !== null && body.trim().length > 0 && !pendente;
 
   function limpar() {
@@ -71,7 +76,12 @@ export function CaseReplyPanel({ caseId, status }: { caseId: string; status: Cas
       { id: caseId, action, body: body.trim() },
       {
         onSuccess: (result) => {
-          if (result.delivery === "service_stale") toast.info(t("Resposta registrada; não repassada porque o atendimento mudou. Revise a conversa."));
+          if (result.delivery === "service_stale")
+            toast.info(
+              t(
+                "Resposta registrada; não repassada porque o atendimento mudou. Revise a conversa.",
+              ),
+            );
           else toast.success(t("Resposta registrada para processamento."));
           limpar();
         },
@@ -83,20 +93,28 @@ export function CaseReplyPanel({ caseId, status }: { caseId: string; status: Cas
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border p-4">
       <h3 className="text-sm font-semibold">{t("O que você quer fazer?")}</h3>
-      {disabled ? <p className="text-xs text-muted-foreground">{disabledReason ? t(disabledReason) : null}</p> : null}
+      {disabled ? (
+        <p className="text-xs text-muted-foreground">{disabledReason ? t(disabledReason) : null}</p>
+      ) : null}
 
-      <div className="flex flex-col gap-2" role="radiogroup" aria-label={t("O que você quer fazer?")}>
+      <div
+        className="flex flex-col gap-2"
+        role="radiogroup"
+        aria-label={t("O que você quer fazer?")}
+      >
         {[...CASE_ACTIONS, CASE_CLOSE_WITHOUT_REPLY].map((opt) => (
           <button
             key={opt.action}
             type="button"
             role="radio"
-            disabled={disabled}
+            disabled={disabled || pendente}
             aria-checked={action === opt.action}
             onClick={() => setAction(opt.action)}
             className={cn(
               "rounded-sm border p-3 text-left transition-colors",
-              action === opt.action ? "border-accent bg-accent-soft" : "border-border hover:border-border-strong",
+              action === opt.action
+                ? "border-accent bg-accent-soft"
+                : "border-border hover:border-border-strong",
               disabled && "cursor-not-allowed opacity-55",
             )}
           >
@@ -106,31 +124,43 @@ export function CaseReplyPanel({ caseId, status }: { caseId: string; status: Cas
         ))}
       </div>
 
+      <label htmlFor={fieldId} className="text-sm font-medium">
+        {fieldLabel}
+      </label>
       <Textarea
+        id={fieldId}
+        data-testid="case-reply-body"
+        maxLength={semAviso ? 2000 : 4000}
         value={body}
         onChange={(e) => setBody(e.target.value)}
-        disabled={disabled}
+        disabled={disabled || pendente}
         placeholder={
           semAviso
-            ? t("Escreva por que este caso não precisa mais de resposta (o cliente não recebe esta nota).")
+            ? t(
+                "Escreva por que este caso não precisa mais de resposta (o cliente não recebe esta nota).",
+              )
             : t("Escreva sua resposta para a IA...")
         }
         rows={3}
       />
       {!disabled && action === null ? (
-        <p className="text-xs text-muted-foreground">{t("Escolha uma das opções acima para enviar.")}</p>
+        <p className="text-xs text-muted-foreground">
+          {t("Escolha uma das opções acima para enviar.")}
+        </p>
       ) : null}
       {semAviso ? (
         <p className="text-xs text-muted-foreground">
           {t("A nota é obrigatória e fica só no caso. Nada é enviado ao cliente.")}
         </p>
       ) : null}
-      <Button onClick={handleSubmit} disabled={!canSubmit}>
+      <Button data-testid="case-reply-submit" onClick={handleSubmit} disabled={!canSubmit}>
         {pendente
           ? t("Enviando...")
           : semAviso
             ? t("Encerrar caso")
-            : t("Enviar")}
+            : chosen
+              ? t(chosen.label)
+              : t("Escolha uma ação")}
       </Button>
     </div>
   );

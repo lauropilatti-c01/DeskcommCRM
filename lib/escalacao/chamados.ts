@@ -12,6 +12,7 @@
  * duplicá-la em PostgREST daria dois donos para a mesma regra.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
 
 export const ESTADOS_ABERTOS = ["awaiting_human", "awaiting_lead"] as const;
 export const ESTADOS_FECHADOS = ["resolved", "escalated", "cancelled"] as const;
@@ -178,11 +179,11 @@ export interface ChamadoDetalhado extends ChamadoDaLista {
 
 const COLUNAS_LISTA =
   "id, title, summary, blocker, status, kind, opened_at, conversation_id, " +
-  "conversations:conversation_id(contacts:contact_id(name, phone_number))";
+  "conversations:conversation_id(contacts:contact_id(name, display_name, phone_number))";
 
 const COLUNAS_DETALHE =
   "id, title, summary, blocker, status, kind, source, opened_at, closed_at, conversation_id, " +
-  "conversations:conversation_id(contacts:contact_id(name, phone_number))";
+  "conversations:conversation_id(contacts:contact_id(name, display_name, phone_number))";
 
 interface LinhaComContato {
   id: string;
@@ -195,7 +196,7 @@ interface LinhaComContato {
   conversation_id: string;
   source?: string;
   closed_at?: string | null;
-  conversations: { contacts: { name: string | null; phone_number: string | null } | null } | null;
+  conversations: { contacts: { name: string | null; display_name?: string | null; phone_number: string | null } | null } | null;
 }
 
 function achatarContato(r: LinhaComContato): ChamadoDaLista {
@@ -212,7 +213,7 @@ function achatarContato(r: LinhaComContato): ChamadoDaLista {
     kind: r.kind ?? "outro",
     opened_at: r.opened_at,
     conversation_id: r.conversation_id,
-    contact_name: r.conversations?.contacts?.name ?? null,
+    contact_name: nomeDoContato(r.conversations?.contacts),
     contact_phone: r.conversations?.contacts?.phone_number ?? null,
     perguntas_no_chat: 0,
   };

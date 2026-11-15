@@ -60,6 +60,11 @@ function msg(over: Partial<Message> = {}): Message {
 }
 
 describe("MessageBubble — ações sobre mensagem própria", () => {
+  it("consulta somente leitura esconde ações mesmo quando callbacks existem", () => {
+    render(<MessageBubble readOnly message={msg({ external_id: "ABC", sent_at: new Date().toISOString() })} onResponder={vi.fn()} onEditar={vi.fn()} onApagar={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Opções da mensagem" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
   it("edita texto recente e confirma a exclusão para todos", async () => {
     const user = userEvent.setup();
     const onEditar = vi.fn(async () => undefined);

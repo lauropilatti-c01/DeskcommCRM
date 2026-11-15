@@ -287,9 +287,9 @@ test("fechar canal preserva demanda, desfecho explícito e nova entrada volta à
       context_snapshot: { service_boundary: originalBoundary.data } });
     await page.goto("/app/ai/cases");
     await page.getByTestId("case-item").filter({ hasText: "Caso de atendimento anterior" }).click();
-    await page.getByRole("radio", { name: /Não consigo — passar pra humano/ }).click();
-    await page.getByPlaceholder("Escreva sua resposta para a IA...").fill("Resposta registrada após mudança do atendimento");
-    await page.getByRole("button", { name: "Enviar", exact: true }).click();
+    await page.getByRole("radio", { name: /Encaminhar à equipe/ }).click();
+    await page.getByTestId("case-reply-body").fill("Resposta registrada após mudança do atendimento");
+    await page.getByTestId("case-reply-submit").click();
     await expect(page.getByText("Resposta registrada; não repassada porque o atendimento mudou. Revise a conversa.", { exact: true })).toBeVisible();
     expect(hits.filter((url) => url.includes("sendText"))).toHaveLength(1);
     await page.goto("/app/ai/inbox");

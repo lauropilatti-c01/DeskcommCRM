@@ -24,6 +24,8 @@ import { cn } from "@/lib/utils";
 interface Props {
 
   message: Message;
+  /** Consulta do caso: mantém o cartão legível sem criar/abrir outra conversa. */
+  readOnly?: boolean;
 
 }
 
@@ -31,7 +33,7 @@ interface Props {
 
 /** Cartão de contato compartilhado — toque abre a conversa no inbox (mesma sessão). */
 
-export function ContactCard({ message }: Props) {
+export function ContactCard({ message, readOnly = false }: Props) {
 
   const t = useT();
 
@@ -59,7 +61,7 @@ export function ContactCard({ message }: Props) {
 
 
 
-  const canOpen = !!(contact.contact_id || contact.phone_number?.trim());
+  const canOpen = !readOnly && !!(contact.contact_id || contact.phone_number?.trim());
 
 
 
