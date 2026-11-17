@@ -2,6 +2,7 @@ import { resolveModeloAprovado } from "@/lib/channels/meta/resolve-modelo-follow
 import { resolverPassoC01, comConteudoResolvidoC01 } from "@/lib/followup/c01-acompanhamento-conteudo";
 import { conferirProvaRetornoC01, conferirRetornoNoEnvioC01, resolverModeloDoRetornoC01 } from "@/lib/followup/c01-retorno";
 import { conferirCallbackAntesDoTurno } from "./callback-disparo";
+import { conferirRetornoDaEquipeNoEnvio, gravarMarcaDoRetorno, modeloNaHora, registrarNaoEnviado } from "@/lib/followup/retorno-da-equipe";
 import {claimOfJob,type JobClaim} from "../queue/claim";
 import {resultadoDoEnvioDoFollowup} from "../edge/crm/send-ledger";
 import { parseServiceBoundary } from "@/lib/atendimento/fronteira";
@@ -623,6 +624,13 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       return;
     }
 
+    // (C01, -c01.34) Retorno pedido pela equipe pelo Claude: conferência própria antes de qualquer IA.
+    const equipe = (job.payload as Record<string, unknown>).equipe;
+    if (equipe !== undefined && payload.followup_enrollment_id === undefined) {
+      await runRetornoDaEquipe(deps, job, pool, ctx, clock, target, payload.promised_at, equipe);
+      return;
+    }
+
     // Um retorno C01 assina a escolha na criação. Reconferimos antes de qualquer
     // IA; o sink relê novamente sob a trava compartilhada com compras e humano.
     // Não há fallback para texto livre quando falta modelo ou o vínculo mudou.
@@ -671,6 +679,89 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       },
     });
   };
+}
+
+/**
+ * (C01, -c01.34) Retorno pedido pela equipe. Releitura no corte (horário, situação, resposta nova,
+ * janela, compra); dentro das 24 h a Marina escreve guiada pelo pedido, fora delas só o modelo
+ * escolhido, reconferido. Só um envio confirmado deixa a marca da passagem combinada.
+ */
+async function runRetornoDaEquipe(
+  deps: FollowupTurnDeps,
+  job: JobRow,
+  pool: pg.Pool,
+  ctx: { workerId: string },
+  clock: () => Date,
+  target: ReentrySendTarget,
+  promisedAt: string | undefined,
+  equipe: unknown,
+): Promise<void> {
+  const { tenantId, leadId, conversationId, channelSessionId } = target;
+  const log = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
+  const { lerSituacaoFinanceira } = await import('@/lib/leads/fonte-financeira');
+  const { lerSituacaoFinanceiraSemOferta } = await import('@/lib/leads/fonte-financeira-sem-oferta');
+  const inicio = clock();
+  const decisao = await conferirRetornoDaEquipeNoEnvio(
+    pool,
+    { organizationId: tenantId, contactId: leadId, conversationId, channelSessionId },
+    { equipe, promised_at: promisedAt ?? null },
+    inicio,
+    ({ leadId: negocio, productKey, now }) => {
+      const comum = { db: pool, organizationId: tenantId, contactId: leadId, leadId: negocio, now, signal: AbortSignal.timeout(10_000) };
+      return productKey
+        ? lerSituacaoFinanceira({ ...comum, productKey })
+        : lerSituacaoFinanceiraSemOferta({ ...comum, productKey: null, finalidade: 'sem_oferta' });
+    },
+  );
+  const naoEnviado = async (motivo: string) => {
+    await registrarNaoEnviado(pool, { organizationId: tenantId, contactId: leadId }, equipe, motivo);
+    log.info('retorno da equipe não enviado', { motivo });
+  };
+  if (decisao.tipo === 'nao_enviar') return naoEnviado(decisao.motivo);
+  if (decisao.tipo === 'adiar') {
+    await rescheduleReentry(pool, { tenantId, leadId, jobId: job.id, at: decisao.ate, payload: job.payload });
+    log.info('retorno da equipe adiado', { motivo: decisao.motivo, next_run_at: decisao.ate.toISOString() });
+    return;
+  }
+  const pedido = decisao.pedido;
+  if (pedido.modo === 'modelo') {
+    const m = pedido.modelo ? await modeloNaHora(pool, tenantId, pedido.modelo) : null;
+    if (!m) return naoEnviado('modelo_mudou');
+    const r = await sendFixedOutbound(deps, job, pool, ctx, clock, target, m.body, false, m.modelo);
+    if (r.kind !== 'sent') return naoEnviado(r.kind === 'deferred' ? `adiado:${r.reason}` : 'pulado');
+  } else {
+    const quem = pedido.pedido_por_nome ? ` (${pedido.pedido_por_nome})` : '';
+    await runAgentTurn(deps, job, pool, ctx, {
+      channelSessionId,
+      conversationId,
+      buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) =>
+        buildFollowupOpeningMessage(
+          buildTemporalBlock({
+            now: clock(),
+            reason:
+              `a equipe${quem} pediu que você retome a conversa com o cliente para tratar disto: "${pedido.o_que_perguntar}". ` +
+              'Escreva uma mensagem curta e natural retomando esse assunto. Nesta mensagem não diga que vai passar a conversa a outra pessoa',
+            lastInbound: lastInboundOf(context),
+          }),
+          previous, leadState, context, notesIndexBlock, projeta,
+        ),
+    });
+    const { rowCount } = await pool.query(
+      `/* c01:retorno-equipe:saiu */ select 1 from messages where organization_id = $1 and conversation_id = $2
+         and direction = 'outbound' and created_at >= $3 limit 1`,
+      [tenantId, conversationId, inicio.toISOString()],
+    );
+    if (!rowCount) return naoEnviado('marina_nao_enviou');
+  }
+  await gravarMarcaDoRetorno(pool, { organizationId: tenantId, conversationId }, {
+    retorno_id: String(job.id),
+    enviado_em: inicio.toISOString(),
+    pedido_por_nome: pedido.pedido_por_nome,
+    o_que_perguntar: pedido.o_que_perguntar,
+    transferir_para_user_id: pedido.transferir_para_user_id,
+    transferir_para_nome: pedido.transferir_para_nome,
+  });
+  log.info('retorno da equipe enviado', { modo: pedido.modo, com_passagem: Boolean(pedido.transferir_para_user_id) });
 }
 
 /**

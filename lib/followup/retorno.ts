@@ -58,6 +58,8 @@ export interface PayloadDoRetorno {
   /** De onde veio o agendamento (ex.: `reactivation`). */
   source?: string;
   callback_agent_id?: string;
+  /** (C01) Retorno pedido por pessoa da equipe (`lib/followup/retorno-da-equipe.ts`). */
+  equipe?: Record<string, unknown>;
 }
 
 export interface RetornoAgendado {
@@ -72,6 +74,8 @@ export interface RetornoAgendado {
   promessa: string | null;
   canceladoEm: string | null;
   motivoDoCancelamento: string | null;
+  /** (C01) `payload.source`: `equipe` quando uma pessoa pediu pelo Claude dela. */
+  origem?: string | null;
 }
 
 /**
@@ -184,6 +188,8 @@ export interface AgendaRetornoInput {
   promessa: string;
   contexto?: string | null;
   source?: string;
+  /** (C01) O pedido da pessoa da equipe; conferido de novo na hora do envio. */
+  equipe?: Record<string, unknown>;
 }
 
 export type ResultadoDoAgendamento =
@@ -252,6 +258,7 @@ export async function agendaRetorno(
     context_snapshot: input.contexto ?? null,
     ...(input.source ? { source: input.source } : {}),
     ...(input.agenteId ? { callback_agent_id: input.agenteId } : {}),
+    ...(input.equipe ? { equipe: input.equipe } : {}),
   };
   if (vivo && input.substituirRetornoId && db.reagenda) {
     const alterado = await db.reagenda(ids.orgId, vivo, { quando, payload });
@@ -336,7 +343,8 @@ export function situacaoDoRetorno(row: {
 }): SituacaoDoRetorno {
   if (row.cancelled_at !== null) return "cancelado";
   if (row.enabled) return "agendado";
-  return row.last_error === "org_nao_operante" ? "nao_disparado" : "disparado";
+  // (C01) `nao_enviado:` = retorno pedido pela equipe que a conferência do envio barrou (`retorno-da-equipe.ts`).
+  return row.last_error === "org_nao_operante" || row.last_error?.startsWith("nao_enviado:") ? "nao_disparado" : "disparado";
 }
 
 /**

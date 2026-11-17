@@ -126,6 +126,9 @@ const ESCRITA_QUE_E_TRABALHO_DE_ATENDENTE: ReadonlyArray<string> = [
   // C01: atendente cria modelo da Meta pelo Claude dela (escopo próprio, chave pessoal; não envia a cliente).
   "crm_criar_modelo_meta",
   "crm_enviar_modelo_meta",
+  // C01: retorno pedido pela equipe, concessão `followups:person` na chave pessoal; não envia na hora.
+  "crm_agendar_retorno_da_equipe",
+  "crm_cancelar_retorno_da_equipe",
 ];
 
 /**
@@ -138,6 +141,8 @@ const SO_PESSOA_PELO_HANDLER: Record<string, string> = {
   crm_listar_modelos_meta: "modelos da Meta pelas atendentes, chave pessoal; o handler recusa ai_agent/ai_operator",
   crm_enviar_modelo_meta: "envio individual confirmado pelas atendentes; o handler recusa ai_agent/ai_operator",
   crm_criar_modelo_meta: "criar modelo na Meta pelas atendentes, chave pessoal; o handler recusa ai_agent/ai_operator",
+  crm_agendar_retorno_da_equipe: "retorno pedido pela equipe, chave pessoal; o handler recusa ai_agent/ai_operator",
+  crm_cancelar_retorno_da_equipe: "retorno pedido pela equipe, chave pessoal; o handler recusa ai_agent/ai_operator",
 };
 
 function alcancavelPeloAgente(requiresRole: Role): boolean {

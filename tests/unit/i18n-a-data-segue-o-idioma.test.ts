@@ -65,6 +65,7 @@ const A_CAMADA_DE_DATA = new Set([
 const FORA_DE_INTERFACE: Record<string, string> = {
   // (C01) Catálogo das atendentes: resposta em português para o Claude da atendente, montada fora do React.
   "lib/comercial-operacoes/regras.ts": "C01: texto para o Claude da atendente, só em português; fora do React",
+  "lib/mcp/tools/retorno-da-equipe.ts": "C01: prévia do retorno para o Claude da vendedora, em português e no horário de Brasília; fora do React",
   "app/api/v1/admin/dashboard/kpis/route.ts":
     "monta o texto do aviso no momento em que ele nasce — é conteúdo gravado, não interface",
 

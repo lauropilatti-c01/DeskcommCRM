@@ -317,6 +317,7 @@ import type { DependenciasDoPonto } from '@/lib/ai/decisao/ponto';
 import { perguntarUrgenciaAoJev, registrarUrgenciaDoJev } from '@/lib/ai/decisao/urgencia';
 import { fusoDaOrganizacao } from './fuso-da-org';
 import { renderAgora } from '@/lib/tempo/agora';
+import { blocoDoRetornoDaEquipe, fraseDoLeadConfere, lerMarcaDoRetorno, MARCA_DO_RETORNO, normalizar } from '@/lib/followup/retorno-da-equipe';
 import { decidirElegibilidadeDaConversa } from '@/lib/ai/elegibilidade/consulta-pg';
 import {
   anotarUltimaInboundVista,
@@ -6780,6 +6781,88 @@ async function executarTurnoDoAgente(
     });
   }
 
+  // (C01, -c01.34) Retorno pedido pela equipe: só no turno em que o LEAD respondeu, fora da prévia,
+  // com a marca viva. Passagem em dois tempos, para o aviso nunca sair sem caso aberto: (1) aceite
+  // conferido numa mensagem do lead posterior ao retorno → caso aberto; (2) aviso dado → conversa
+  // atribuída à pessoa. Esqueceu o (2)? O fim do turno conclui. Recusa, dúvida e silêncio não passam.
+  const marcaDoRetorno =
+    !preview && input.inboundMessageId !== undefined && agentConfig !== null && agentConfig.casesEnabled
+      ? await lerMarcaDoRetorno(pool, { organizationId: tenantId, conversationId: input.conversationId }, clock())
+      : null;
+  let passagemCombinada: 'nenhuma' | 'caso_aberto' | 'concluida' = 'nenhuma';
+  const concluirPassagemCombinada = async (): Promise<boolean> => {
+    const marca = marcaDoRetorno!;
+    const atribuicao = await pool.query(
+      `select 1 from public.fn_conversation_assign($1, $2, $3, 'transfer', null, true)`,
+      [tenantId, input.conversationId, marca.transferir_para_user_id],
+    );
+    await pool.query(
+      `/* c01:retorno-equipe:limpar-marca */ update conversations set metadata = metadata - $3 where organization_id = $1 and id = $2`,
+      [tenantId, input.conversationId, MARCA_DO_RETORNO],
+    );
+    passagemCombinada = 'concluida';
+    passadoAoHumano = true;
+    passouParaAEquipe = true;
+    pararDigitando();
+    runLog.info('retorno da equipe: passagem combinada concluída', { retorno_id: marca.retorno_id, atribuida: Boolean(atribuicao.rowCount) });
+    return Boolean(atribuicao.rowCount);
+  };
+  if (marcaDoRetorno?.transferir_para_user_id && marcaDoRetorno.transferir_para_nome && agentConfig !== null) {
+    const marca = marcaDoRetorno;
+    const pessoa = marca.transferir_para_nome!;
+    rawTools.passar_para_pessoa_combinada = tool({
+      description:
+        `Passa esta conversa para ${pessoa}, como a equipe combinou, SOMENTE depois de o cliente aceitar com clareza ` +
+        `falar com ${pessoa}. Chame ANTES de avisar o cliente, com a frase exata dele que mostra o aceite; a ferramenta ` +
+        `abre o caso e diz quando avisar. Dúvida, pedido de tempo, recusa ou silêncio NÃO são aceite.`,
+      inputSchema: z.object({ frase_do_cliente: z.string().min(1).max(500) }),
+      execute: async ({ frase_do_cliente }) => {
+        const ensino = (code: string, message: string) => ({ ok: false as const, error: { code, message } });
+        try {
+          if (passagemCombinada === 'concluida')
+            return { ok: true, message: `A conversa já está com ${pessoa}. NÃO envie mais nada — encerre o turno.` };
+          if (passagemCombinada === 'nenhuma') {
+            if (/\b(nao|talvez|depois|outra hora|sei la|vou pensar)\b/.test(normalizar(frase_do_cliente)))
+              return ensino('aceite_duvidoso', 'Essa frase não é um aceite claro. Não passe a conversa; siga atendendo e, se fizer sentido, pergunte de novo.');
+            const { rows } = await pool.query<{ body: string | null }>(
+              `/* c01:retorno-equipe:frases */ select body from messages where organization_id = $1 and conversation_id = $2
+                 and direction = 'inbound' and created_at > $3 order by created_at desc limit 20`,
+              [tenantId, input.conversationId, marca.enviado_em],
+            );
+            if (!fraseDoLeadConfere(frase_do_cliente, rows.map((r) => r.body ?? '')))
+              return ensino('frase_nao_encontrada', 'Essa frase não está nas mensagens do cliente depois do retorno. Use as palavras exatas dele, ou não passe a conversa.');
+            const caso = await openCase(
+              pool,
+              { tenantId, conversationId: input.conversationId, agentId: agentConfig.agentId },
+              {
+                title: `Cliente aceitou falar com ${pessoa}`,
+                summary: `Retorno pedido${marca.pedido_por_nome ? ` por ${marca.pedido_por_nome}` : ' pela equipe'}: "${marca.o_que_perguntar}". Aceite do cliente: "${frase_do_cliente}".`,
+                blocker: `Combinado com a equipe: ${pessoa} continua esta conversa.`,
+                contextSnapshot: buildCaseContextSnapshot(),
+                kind: 'outro',
+              },
+            );
+            if (!caso.ok && caso.error.code !== 'case_already_open') return caso;
+            openedCaseThisTurn = true;
+            passagemCombinada = 'caso_aberto';
+          }
+          if (!leadTemResposta)
+            return { ok: true, message: `Caso aberto. Agora envie UMA mensagem curta avisando que ${pessoa} vai continuar a conversa por aqui e chame passar_para_pessoa_combinada de novo para concluir.` };
+          const atribuida = await concluirPassagemCombinada();
+          return {
+            ok: true,
+            message: atribuida
+              ? `Conversa passada para ${pessoa}. NÃO envie mais nada — encerre o turno agora.`
+              : 'A conversa já tinha outra pessoa responsável; o caso ficou aberto para a equipe. NÃO envie mais nada — encerre o turno.',
+          };
+        } catch (err) {
+          noteRunError(err instanceof Error ? err : new Error(String(err)));
+          return ensino('internal_error', 'erro interno ao passar a conversa — não prometa a passagem; encerre o turno.');
+        }
+      },
+    });
+  }
+
   // A tool de conhecimento só entra quando o agente publicado tem material para
   // consultar. Desde a 0181 isso é a lista de materiais escolhida na tela; o
   // ponteiro legado (`activeKbVersionId`) segue valendo para o clone que ainda
@@ -7366,6 +7449,7 @@ async function executarTurnoDoAgente(
       splitHint,
       caseAwaitingLeadBlock,
       blocoDoPedidoDePessoa,
+      marcaDoRetorno ? blocoDoRetornoDaEquipe(marcaDoRetorno) : '',
       roteiro?.bloco ?? '',
       preview?.feedback ? '## Revisão humana deste atendimento\n' + preview.feedback : '',
     ].filter((b) => b !== '');
@@ -7644,6 +7728,11 @@ async function executarTurnoDoAgente(
       await passarAoHumanoSemResposta(turn.corte);
     }
 
+    // (C01, -c01.34) O modelo abriu o caso da passagem combinada e não concluiu: conclui aqui.
+    // (o estado muda dentro da ferramenta; o `as` desfaz o estreitamento do TypeScript)
+    if ((passagemCombinada as string) === 'caso_aberto' && runError === null) {
+      await concluirPassagemCombinada().catch((err) => noteRunError(err instanceof Error ? err : new Error(String(err))));
+    }
     if (runError !== null) {
       throw runError; // job falha → retry da fila; o ledger segura duplicata de envio
     }

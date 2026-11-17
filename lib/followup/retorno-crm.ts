@@ -2,6 +2,7 @@ import { cederCadenciaAoRetornoC01, prepararRetornoComercialC01, JANELA_RETORNO_
 import { comTravaDeEfeito, type TravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { lerJanelaDeFollowup } from "@/lib/agent-engine/agent/janela-de-followup";
+import type { JanelaDeAtendimento } from "@/lib/agent-engine/agent/janela-de-atendimento";
 import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
 /**
  * O retorno agendado do lado do CRM — adaptador de banco + as operações que a
@@ -72,6 +73,7 @@ function paraRetorno(row: LinhaDeCron): RetornoAgendado {
     promessa: texto(payload.promise),
     canceladoEm: row.cancelled_at,
     motivoDoCancelamento: row.cancel_reason,
+    origem: texto(payload.source),
   };
 }
 
@@ -384,6 +386,8 @@ export interface DepsDoRetorno {
   agora?: Date;
   /** Injetável nos testes; produção lê os knobs do ambiente. */
   janela?: JanelaDeRetorno;
+  /** (C01) Faixa de horário de quem não é o agente (pedido da equipe). O agente usa a da versão publicada. */
+  horario?: JanelaDeAtendimento | null;
 }
 
 function janelaDe(deps: DepsDoRetorno): JanelaDeRetorno {
@@ -430,7 +434,7 @@ export async function agendaRetornoNoCrm(
 
   const agora = deps.agora ?? new Date();
   const agenteId = deps.actor.type === "ai_agent" ? deps.actor.agent_id : undefined;
-  let horario = null;
+  let horario: JanelaDeAtendimento | null = agenteId ? null : (deps.horario ?? null);
   let c01Callback = false;
   if (agenteId) {
     const { data: agente, error: erroAgente } = await deps.admin.from("ai_agents")
