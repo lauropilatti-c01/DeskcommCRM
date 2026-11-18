@@ -2,6 +2,7 @@ import { cederCadenciaAoRetornoC01, prepararRetornoComercialC01, JANELA_RETORNO_
 import { comTravaDeEfeito, type TravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { lerJanelaDeFollowup } from "@/lib/agent-engine/agent/janela-de-followup";
+import type { JanelaDeAtendimento } from "@/lib/agent-engine/agent/janela-de-atendimento";
 import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
 /**
  * O retorno agendado do lado do CRM — adaptador de banco + as operações que a
@@ -67,12 +68,21 @@ function paraRetorno(row: LinhaDeCron): RetornoAgendado {
       enabled: row.enabled,
       cancelled_at: row.cancelled_at,
       last_error: row.last_error,
+      payload: row.payload,
     }),
     motivo: texto(payload.reason) ?? "Retorno agendado",
     promessa: texto(payload.promise),
     canceladoEm: row.cancelled_at,
     motivoDoCancelamento: row.cancel_reason,
+    origem: texto(payload.source),
   };
+}
+
+/** Erro do agendamento quando a conversa do pedido da equipe deixou de ser a atual do contato. */
+export const CONVERSA_DIFERENTE = "retorno_conversa_diferente";
+function conversaDoPedido(payload: { equipe?: Record<string, unknown> } | undefined): string | null {
+  const c = payload?.equipe?.conversation_id;
+  return typeof c === "string" ? c : null;
 }
 
 /**
@@ -115,7 +125,20 @@ function adaptadorSupabase(admin: SupabaseClient, trava?: TravaDeEfeito): Retorn
     },
 
     async insere(orgId, input) {
-      const boundary = await beginServiceAtOrigin(admin, orgId, input.contactId);
+      // (C01, -c01.34) Pedido da equipe nasce preso a uma conversa: o banco confere, no mesmo
+      // passo que abre o atendimento, que ela ainda é a atual do contato. Nada é gravado se não for.
+      const esperada = conversaDoPedido(input.payload);
+      let observada: unknown;
+      if (esperada) {
+        const { data, error } = await admin.rpc("fn_service_boundary", { p_org: orgId, p_conversation: esperada });
+        if (error) throw new Error(`retorno_boundary_failed: ${error.message}`);
+        if (!data || (data as { contact_id?: unknown }).contact_id !== input.contactId) throw new Error(CONVERSA_DIFERENTE);
+        observada = data;
+      }
+      const boundary = await beginServiceAtOrigin(admin, orgId, input.contactId, undefined, observada).catch((e: unknown) => {
+        throw esperada && /service_stale/.test(String((e as { message?: unknown })?.message ?? e)) ? new Error(CONVERSA_DIFERENTE) : e;
+      });
+      if (esperada && boundary.conversation_id !== esperada) throw new Error(CONVERSA_DIFERENTE);
       await trava?.conferir();
       const { data, error } = await admin
         .from("cron_jobs")
@@ -145,6 +168,11 @@ function adaptadorSupabase(admin: SupabaseClient, trava?: TravaDeEfeito): Retorn
       if (erro) throw new Error(`retorno_query_failed: ${erro.message}`);
       if (!atual) return null;
       const linha = atual as unknown as LinhaDeCron;
+      const esperada = conversaDoPedido(input.payload);
+      if (esperada && linha.payload?.conversation_id !== esperada) return null;
+      // (C01, -c01.34) Só substitui o pedido que a pessoa viu na prévia; outro no meio vence.
+      const substitui = (input.payload?.equipe as { substitui_pedido_id?: unknown } | undefined)?.substitui_pedido_id;
+      if (esperada && (linha.payload?.equipe as { pedido_id?: unknown } | undefined)?.pedido_id !== substitui) return null;
       if (new Date(linha.next_run_at).getTime() !== Date.parse(anterior.quando) ||
           texto(linha.payload?.promised_at) !== anterior.prometidoPara) return null;
       await trava?.conferir();
@@ -384,6 +412,8 @@ export interface DepsDoRetorno {
   agora?: Date;
   /** Injetável nos testes; produção lê os knobs do ambiente. */
   janela?: JanelaDeRetorno;
+  /** (C01) Faixa de horário de quem não é o agente (pedido da equipe). O agente usa a da versão publicada. */
+  horario?: JanelaDeAtendimento | null;
 }
 
 function janelaDe(deps: DepsDoRetorno): JanelaDeRetorno {
@@ -430,7 +460,7 @@ export async function agendaRetornoNoCrm(
 
   const agora = deps.agora ?? new Date();
   const agenteId = deps.actor.type === "ai_agent" ? deps.actor.agent_id : undefined;
-  let horario = null;
+  let horario: JanelaDeAtendimento | null = agenteId ? null : (deps.horario ?? null);
   let c01Callback = false;
   if (agenteId) {
     const { data: agente, error: erroAgente } = await deps.admin.from("ai_agents")

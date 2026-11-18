@@ -39,7 +39,7 @@ import type { JanelaDeRetorno } from "./janela";
  * o scheduler desligou o disparo porque a empresa estava parada (`last_error =
  * 'org_nao_operante'`) — o retorno NÃO saiu, e quem lê não pode dizer que saiu.
  */
-export type SituacaoDoRetorno = "agendado" | "disparado" | "nao_disparado" | "cancelado";
+export type SituacaoDoRetorno = "agendado" | "disparado" | "nao_disparado" | "sem_desfecho" | "cancelado";
 
 /** O payload que viaja no `cron_jobs` e chega ao turno futuro do agente. */
 export interface PayloadDoRetorno {
@@ -58,6 +58,8 @@ export interface PayloadDoRetorno {
   /** De onde veio o agendamento (ex.: `reactivation`). */
   source?: string;
   callback_agent_id?: string;
+  /** (C01) Retorno pedido por pessoa da equipe (`lib/followup/retorno-da-equipe.ts`). */
+  equipe?: Record<string, unknown>;
 }
 
 export interface RetornoAgendado {
@@ -72,6 +74,8 @@ export interface RetornoAgendado {
   promessa: string | null;
   canceladoEm: string | null;
   motivoDoCancelamento: string | null;
+  /** (C01) `payload.source`: `equipe` quando uma pessoa pediu pelo Claude dela. */
+  origem?: string | null;
 }
 
 /**
@@ -184,6 +188,8 @@ export interface AgendaRetornoInput {
   promessa: string;
   contexto?: string | null;
   source?: string;
+  /** (C01) O pedido da pessoa da equipe; conferido de novo na hora do envio. */
+  equipe?: Record<string, unknown>;
 }
 
 export type ResultadoDoAgendamento =
@@ -252,6 +258,7 @@ export async function agendaRetorno(
     context_snapshot: input.contexto ?? null,
     ...(input.source ? { source: input.source } : {}),
     ...(input.agenteId ? { callback_agent_id: input.agenteId } : {}),
+    ...(input.equipe ? { equipe: input.equipe } : {}),
   };
   if (vivo && input.substituirRetornoId && db.reagenda) {
     const alterado = await db.reagenda(ids.orgId, vivo, { quando, payload });
@@ -333,10 +340,17 @@ export function situacaoDoRetorno(row: {
   enabled: boolean;
   cancelled_at: string | null;
   last_error?: string | null;
+  payload?: unknown;
 }): SituacaoDoRetorno {
   if (row.cancelled_at !== null) return "cancelado";
   if (row.enabled) return "agendado";
-  return row.last_error === "org_nao_operante" ? "nao_disparado" : "disparado";
+  // (C01) `nao_enviado:` = retorno pedido pela equipe que a conferência do envio barrou (`retorno-da-equipe.ts`).
+  if (row.last_error === "org_nao_operante" || row.last_error?.startsWith("nao_enviado:")) return "nao_disparado";
+  // (C01) Pedido da equipe só "disparou" com o recibo (`enviado:`): enfileirado, em tentativa ou depois de
+  // uma tentativa incerta, fica sem desfecho. O agendador desliga a linha ao enfileirar, antes do envio.
+  const daEquipe = typeof (row.payload as { equipe?: unknown } | null | undefined)?.equipe === "object";
+  if (daEquipe && !row.last_error?.startsWith("enviado:")) return "sem_desfecho";
+  return "disparado";
 }
 
 /**
@@ -348,9 +362,11 @@ export function statusDaPromessaNaFila(row: {
   enabled: boolean;
   cancelled_at: string | null;
   last_error: string | null;
-}): "agendada" | "concluída" | "cancelada" | "não disparada" {
+  payload?: unknown;
+}): "agendada" | "concluída" | "cancelada" | "não disparada" | "sem confirmação" {
   const situacao = situacaoDoRetorno(row);
   if (situacao === "cancelado") return "cancelada";
   if (situacao === "agendado") return "agendada";
+  if (situacao === "sem_desfecho") return "sem confirmação";
   return situacao === "nao_disparado" ? "não disparada" : "concluída";
 }

@@ -2,9 +2,13 @@ import { resolveModeloAprovado } from "@/lib/channels/meta/resolve-modelo-follow
 import { resolverPassoC01, comConteudoResolvidoC01 } from "@/lib/followup/c01-acompanhamento-conteudo";
 import { conferirProvaRetornoC01, conferirRetornoNoEnvioC01, resolverModeloDoRetornoC01 } from "@/lib/followup/c01-retorno";
 import { conferirCallbackAntesDoTurno } from "./callback-disparo";
+import { conferirRetornoDaEquipeNoEnvio, gravarMarcaDoRetorno, leitorDeCompraDaEquipe, modeloNaHora, pedidoDaEquipeSchema, reciboDoEnvio, registrarNaoEnviado, registrarResultadoDoRetorno } from "@/lib/followup/retorno-da-equipe";
+import { RetornoDaEquipeBarradoError } from "@/lib/followup/c01-retorno-cancelado";
+import { comTravaDeEfeito } from "../db/trava-de-efeito";
+import { resolveConversationTurn } from "./resolve-turn-agent";
 import {claimOfJob,type JobClaim} from "../queue/claim";
 import {resultadoDoEnvioDoFollowup} from "../edge/crm/send-ledger";
-import { parseServiceBoundary } from "@/lib/atendimento/fronteira";
+import { parseServiceBoundary, StaleServiceBoundaryError } from "@/lib/atendimento/fronteira";
 import { requireCurrentServiceBoundary } from "@/lib/atendimento/fronteira-server";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
 /**
@@ -353,7 +357,16 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
     const payload = followupTurnPayloadSchema.parse(job.payload);
 
     const boundary = parseServiceBoundary(job.payload.service_boundary);
-    await requireCurrentServiceBoundary(pool, boundary);
+    // (C01, -c01.34) Retorno pedido pela equipe que termina sem sair registra o motivo real.
+    const equipeDoJob = (job.payload as Record<string, unknown>).equipe;
+    const naoEnviadoDaEquipe = (motivo: string) =>
+      equipeDoJob === undefined ? Promise.resolve() : registrarNaoEnviado(pool, { organizationId: tenantId, contactId: leadId }, equipeDoJob, motivo);
+    try {
+      await requireCurrentServiceBoundary(pool, boundary);
+    } catch (err) {
+      if (err instanceof StaleServiceBoundaryError) await naoEnviadoDaEquipe('atendimento_mudou');
+      throw err;
+    }
     const { rows: targetRows } = await pool.query<{ channel_session_id: string; archived_at: string | null; canal_desativado: string | null }>(
       `select c.channel_session_id, to_jsonb(cs)->>'archived_at' as archived_at, to_jsonb(cs)->'metadata'->>'disabled' as canal_desativado from conversations c
        join channel_sessions cs on cs.id=c.channel_session_id and cs.organization_id=c.organization_id
@@ -376,6 +389,7 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
     // essa barreira, e o evento enfileiraria um turno novo a cada recheck até o
     // operador religar — justamente a reação que esta issue está barrando.
     if (targetRows[0].canal_desativado === 'true') {
+      await naoEnviadoDaEquipe('canal_desativado');
       deps.log?.info('followup_turn: canal desativado — turno consumido sem rodar', {
         job_id: job.id,
         tenant_id: tenantId,
@@ -623,6 +637,13 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       return;
     }
 
+    // (C01, -c01.34) Retorno pedido pela equipe pelo Claude: conferência própria antes de qualquer IA.
+    const equipe = (job.payload as Record<string, unknown>).equipe;
+    if (equipe !== undefined && payload.followup_enrollment_id === undefined) {
+      await runRetornoDaEquipe(deps, job, pool, ctx, clock, target, payload.promised_at, equipe);
+      return;
+    }
+
     // Um retorno C01 assina a escolha na criação. Reconferimos antes de qualquer
     // IA; o sink relê novamente sob a trava compartilhada com compras e humano.
     // Não há fallback para texto livre quando falta modelo ou o vínculo mudou.
@@ -671,6 +692,134 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       },
     });
   };
+}
+
+/**
+ * (C01, -c01.34) Retorno pedido pela equipe. Releitura no corte (horário, situação, resposta nova,
+ * janela, compra); dentro das 24 h a Marina escreve guiada pelo pedido, fora delas só o modelo
+ * escolhido, reconferido. Só um envio confirmado deixa a marca da passagem combinada.
+ */
+async function runRetornoDaEquipe(
+  deps: FollowupTurnDeps,
+  job: JobRow,
+  pool: pg.Pool,
+  ctx: { workerId: string },
+  clock: () => Date,
+  target: ReentrySendTarget,
+  promisedAt: string | undefined,
+  equipe: unknown,
+): Promise<void> {
+  const { tenantId, leadId, conversationId, channelSessionId } = target;
+  const log = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
+  const escopo = { organizationId: tenantId, contactId: leadId };
+  const conversa = { organizationId: tenantId, conversationId };
+  const naoEnviado = async (motivo: string) => {
+    await registrarNaoEnviado(pool, escopo, equipe, motivo);
+    log.info('retorno da equipe não enviado', { motivo });
+  };
+  // A Marina autorizada na prévia do pedido: primeiro disparo, nova tentativa e retomada só saem por ela.
+  const autorizado = (equipe as { agente_id?: unknown } | null)?.agente_id;
+  const agenteDoPedido = typeof autorizado === 'string' ? autorizado : null;
+  const adiar = async (ate: Date, motivo: string) => {
+    // O disparo de agora termina "não enviado (adiado)"; a nova tentativa nasce viva, com o mesmo pedido e o mesmo agente.
+    await registrarNaoEnviado(pool, escopo, equipe, `adiado:${motivo}`);
+    const { equipe_agente_id: _agente, c01_send_attempts: _tentativas, ...resto } = job.payload as Record<string, unknown>;
+    const payload = agenteDoPedido ? { ...resto, equipe_agente_id: agenteDoPedido } : resto;
+    await rescheduleReentry(pool, { tenantId, leadId, jobId: job.id, at: ate, payload });
+    log.info('retorno da equipe adiado', { motivo, next_run_at: ate.toISOString() });
+  };
+  // Repetição do mesmo job depois de um envio com recibo: não envia de novo, só conclui.
+  let enviadoEm = await reciboDoEnvio(pool, conversa, String(job.id));
+  let pedido = pedidoDaEquipeSchema.safeParse(equipe).data;
+  if (!enviadoEm) {
+    // O agente que vai escrever é fixado AGORA e conferido de novo no corte do envio.
+    const routed = await resolveConversationTurn(
+      pool,
+      deps.llmCfg,
+      { tenantId, leadId, jobId: String(job.id), conversationId, channelSessionId, inbound: false },
+      { log: deps.log, jev: deps.jev },
+    );
+    const agente = routed.config;
+    if (!agente || agente.pausedAt || agente.operationMode === 'assisted') return naoEnviado('marina_pausada');
+    // O roteador escolhe de novo a cada tentativa: outro agente que não o autorizado não escreve por este pedido.
+    if (agente.agentId !== agenteDoPedido) return naoEnviado('agente_mudou');
+    await pool.query(
+      `/* c01:retorno-equipe:fixar-agente */ update job_queue set payload = payload || jsonb_build_object('equipe_agente_id', $3::text)
+        where organization_id = $1 and id = $2`,
+      [tenantId, job.id, agente.agentId],
+    );
+    const inicio = clock();
+    const decisao = await conferirRetornoDaEquipeNoEnvio(
+      pool,
+      { organizationId: tenantId, contactId: leadId, conversationId },
+      { equipe, promised_at: promisedAt ?? null },
+      inicio,
+      leitorDeCompraDaEquipe(pool, tenantId, leadId, AbortSignal.timeout(10_000)),
+      agente.agentId,
+    );
+    if (decisao.tipo === 'nao_enviar') return naoEnviado(decisao.motivo);
+    if (decisao.tipo === 'adiar') return adiar(decisao.ate, decisao.motivo);
+    pedido = decisao.pedido;
+    let barrado: RetornoDaEquipeBarradoError | null = null;
+    let desfecho: EnvioFixoDesfecho | null = null;
+    try {
+      if (pedido.modo === 'modelo') {
+        const m = pedido.modelo ? await modeloNaHora(pool, tenantId, pedido.modelo) : null;
+        if (!m) return naoEnviado('modelo_mudou');
+        desfecho = await sendFixedOutbound(deps, job, pool, ctx, clock, target, m.body, false, m.modelo);
+      } else {
+        const quem = pedido.pedido_por_nome ? ` (${pedido.pedido_por_nome})` : '';
+        const assunto = pedido.o_que_perguntar;
+        await runAgentTurn(deps, job, pool, ctx, {
+          channelSessionId,
+          conversationId,
+          resolvedAgent: routed,
+          buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) =>
+            buildFollowupOpeningMessage(
+              buildTemporalBlock({
+                now: clock(),
+                reason:
+                  `a equipe${quem} pediu que você retome a conversa com o cliente para tratar disto: "${assunto}". ` +
+                  'Escreva uma mensagem curta e natural retomando esse assunto. Nesta mensagem não diga que vai passar a conversa a outra pessoa',
+                lastInbound: lastInboundOf(context),
+              }),
+              previous, leadState, context, notesIndexBlock, projeta,
+            ),
+        });
+      }
+    } catch (err) {
+      if (err instanceof JobSettledError && !(await reciboDoEnvio(pool, conversa, String(job.id)))) {
+        await naoEnviado('vetado');
+        throw err;
+      }
+      if (!(err instanceof RetornoDaEquipeBarradoError)) throw err;
+      barrado = err;
+    }
+    enviadoEm = await reciboDoEnvio(pool, conversa, String(job.id));
+    if (!enviadoEm) {
+      if (barrado?.ate) return adiar(barrado.ate, barrado.motivo);
+      if (barrado) return naoEnviado(barrado.motivo);
+      if (desfecho?.kind === 'deferred') return adiar(desfecho.until, desfecho.reason);
+      return naoEnviado(desfecho?.kind === 'skipped' ? 'pulado' : 'sem_recibo');
+    }
+  }
+  if (!pedido) return naoEnviado('pedido_invalido');
+  // A marca e o cancelamento seguram a mesma trava do contato: um cancelamento no meio vence a marca.
+  const gravada = await comTravaDeEfeito(pool, `callback:${tenantId}:${leadId}`, async (trava) => {
+    await trava.conferir();
+    const ok = await gravarMarcaDoRetorno(trava.db, { ...escopo, conversationId }, {
+      retorno_id: pedido.pedido_id,
+      enviado_em: enviadoEm!,
+      pedido_por_nome: pedido.pedido_por_nome,
+      o_que_perguntar: pedido.o_que_perguntar,
+      transferir_para_user_id: pedido.transferir_para_user_id,
+      transferir_para_nome: pedido.transferir_para_nome,
+    });
+    await registrarResultadoDoRetorno(trava.db, escopo, pedido.pedido_id, `enviado:${enviadoEm}`);
+    return ok;
+  });
+  if (gravada.ocupado) throw new Error('retorno da equipe: trava do contato ocupada ao concluir — a fila tenta de novo');
+  log.info('retorno da equipe enviado', { modo: pedido.modo, com_passagem: Boolean(pedido.transferir_para_user_id), marca: gravada.resultado });
 }
 
 /**

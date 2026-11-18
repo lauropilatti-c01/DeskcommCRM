@@ -13,3 +13,21 @@ export class RetornoC01CanceladoError extends Error {
     this.name = "RetornoC01CanceladoError";
   }
 }
+
+/**
+ * (C01, -c01.34) O retorno pedido pela equipe barrado no corte final, sob a trava do contato
+ * (`assertAcompanhamentoC01Supabase`). `nao_enviar` é terminal; `adiar` não é. Quem trata é
+ * `runRetornoDaEquipe` (followup-turn), que registra o desfecho no retorno.
+ */
+export class RetornoDaEquipeBarradoError extends Error {
+  readonly terminal: boolean;
+
+  constructor(
+    readonly motivo: string,
+    readonly ate: Date | null = null,
+  ) {
+    super(`c01_retorno_equipe_${motivo}`);
+    this.name = "RetornoDaEquipeBarradoError";
+    this.terminal = ate === null;
+  }
+}

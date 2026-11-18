@@ -31,6 +31,8 @@ export async function beginServiceAtOrigin(
   org: string,
   contact: string,
   session?: string,
+  /** Fronteira lida antes: o banco recusa (`service_stale`) se a conversa atual do contato não é mais ela. */
+  observed?: unknown,
 ): Promise<ServiceBoundary> {
   const inherited = currentExecutionBoundary();
   if (inherited) {
@@ -43,6 +45,7 @@ export async function beginServiceAtOrigin(
     p_org: org,
     p_contact: contact,
     ...(session ? { p_session: session } : {}),
+    ...(observed !== undefined ? { p_observed: observed } : {}),
   });
   if (error) throw error;
   const boundary = parseServiceBoundary(data);

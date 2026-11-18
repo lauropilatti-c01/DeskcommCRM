@@ -1,6 +1,8 @@
 import { exigeCatalogoCronogramaC01 } from "./c01-cronograma-catalogo";
 import { escopoDoConteudoC01, conferirConteudoResolvidoC01, resolverPassoC01 } from "./c01-acompanhamento-conteudo";
 import { conferirRetornoNoEnvioC01 } from "./c01-retorno";
+import { RetornoDaEquipeBarradoError } from "./c01-retorno-cancelado";
+import { conferirRetornoDaEquipeNoEnvio, leitorDeCompraDaEquipe, ORIGEM_EQUIPE } from "./retorno-da-equipe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ProactiveContext } from "@/lib/agenda/efeito";
 import { ApiError } from "@/lib/api/types";
@@ -89,7 +91,11 @@ export async function comEnvioAcompanhamentoC01<T>(
 ): Promise<T> {
   if (!context) return action();
   if (!context.enrollmentId) {
-    if (!(await callbackComercialC01(db, context, organizationId))) return action();
+    const job = await payloadDoJobC01(db, context, organizationId);
+    // (C01, -c01.34) O retorno pedido pela equipe passa pela mesma trava do contato, sem depender
+    // da configuração comercial: é ela que o cancelamento e a marca da passagem também seguram.
+    if (ehRetornoDaEquipe(job)) return comTravaDoContato(context, organizationId, action);
+    if (!ehCallbackComercial(job)) return action();
     return comTravaC01(context, organizationId, action);
   }
   const { data: row, error } = await db
@@ -122,12 +128,15 @@ export async function comEnvioAcompanhamentoC01<T>(
   }
   return comTravaC01(context, organizationId, action);
 }
-async function callbackComercialC01(
+type PayloadDoJob = Record<string, unknown> | null;
+const ehRetornoDaEquipe = (p: PayloadDoJob) => p?.source === ORIGEM_EQUIPE && p.equipe !== undefined;
+const ehCallbackComercial = (p: PayloadDoJob) => p?.scope === "commercial" || !!p?.c01_callback;
+async function payloadDoJobC01(
   db: SupabaseClient,
   context: ProactiveContext,
   org: string,
-): Promise<boolean> {
-  if (!context.jobId) return false;
+): Promise<PayloadDoJob> {
+  if (!context.jobId) return null;
   const { data, error } = await db
     .from("job_queue")
     .select("payload")
@@ -136,7 +145,7 @@ async function callbackComercialC01(
     .eq("id", context.jobId)
     .maybeSingle();
   if (error || !data) throw new Error("c01_callback_job_unavailable");
-  return data.payload?.scope === "commercial" || !!data.payload?.c01_callback;
+  return (data.payload ?? {}) as Record<string, unknown>;
 }
 async function comTravaC01<T>(
   context: ProactiveContext,
@@ -145,6 +154,13 @@ async function comTravaC01<T>(
 ): Promise<T> {
   if (!configOrigemC01()?.enabled || configOrigemC01()?.organizationId !== organizationId)
     throw new Error("c01_configuracao_indisponivel");
+  return comTravaDoContato(context, organizationId, action);
+}
+async function comTravaDoContato<T>(
+  context: ProactiveContext,
+  organizationId: string,
+  action: () => Promise<T>,
+): Promise<T> {
   const key = `callback:${organizationId}:${context.contactId}`;
   if (envio.getStore()?.key === key) return action();
   const held = await comTravaDeEfeito(getRequestPool(), key, (lock) =>
@@ -172,7 +188,9 @@ export async function assertAcompanhamentoC01Supabase(
   now = new Date(),
 ): Promise<void> {
   if (!context.enrollmentId) {
-    if (!(await callbackComercialC01(db, context, organizationId))) return;
+    const job = await payloadDoJobC01(db, context, organizationId);
+    if (ehRetornoDaEquipe(job)) return conferirRetornoDaEquipeNoEfeito(context, organizationId, job!, now);
+    if (!ehCallbackComercial(job)) return;
     const held = envio.getStore();
     if (!held || context.organizationId !== organizationId)
       throw new Error("c01_callback_lock_missing");
@@ -263,6 +281,32 @@ export async function assertAcompanhamentoC01Supabase(
 
 /** Marca antes de sair da máquina. Queda depois do POST e antes do recibo não
  * vira repetição automática. O recibo confirmado continua nas tabelas nativas. */
+/**
+ * (C01, -c01.34) O retorno pedido pela equipe relido no corte do envio, sob a trava do contato: compra,
+ * resposta do lead, pessoa no comando, agente fixado, cancelamento e conversa. Vale também na retomada.
+ */
+async function conferirRetornoDaEquipeNoEfeito(
+  context: ProactiveContext,
+  organizationId: string,
+  job: Record<string, unknown>,
+  now: Date,
+): Promise<void> {
+  const held = envio.getStore();
+  if (!held || context.organizationId !== organizationId) throw new Error("c01_callback_lock_missing");
+  await held.lock.conferir();
+  const db = held.lock.db;
+  const decisao = await conferirRetornoDaEquipeNoEnvio(
+    db,
+    { organizationId, contactId: context.contactId, conversationId: String(job.conversation_id ?? "") },
+    { equipe: job.equipe, promised_at: job.promised_at },
+    now,
+    leitorDeCompraDaEquipe(db, organizationId, context.contactId, held.lock.signal),
+    typeof job.equipe_agente_id === "string" ? job.equipe_agente_id : null,
+  );
+  if (decisao.tipo === "nao_enviar") throw new RetornoDaEquipeBarradoError(decisao.motivo);
+  if (decisao.tipo === "adiar") throw new RetornoDaEquipeBarradoError(decisao.motivo, decisao.ate);
+}
+
 export async function registrarTentativaEnvioC01(
   context: ProactiveContext | undefined,
   messageId: string,

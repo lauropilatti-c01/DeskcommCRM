@@ -130,6 +130,9 @@ export const ALVO_DE_FUNIL: Record<string, AlvoDeFunil> = {
   crm_send_whatsapp_message: "sem_funil",
   // Envio humano para conversa existente; permissão própria, sem mutação de negócio/funil.
   crm_enviar_modelo_meta: "sem_funil",
+  // Retorno pedido pela equipe: opera por conversa, concessão própria e só pessoa (handler recusa o agente).
+  crm_agendar_retorno_da_equipe: "sem_funil",
+  crm_cancelar_retorno_da_equipe: "sem_funil",
   // Abre conversa nova (contato pode nem ter negócio ainda) e manda a primeira
   // mensagem — não recebe `lead_id` nem `pipeline_id`. Como as de configuração
   // logo abaixo, a barreira dela é OUTRA: `requiresRole: manager` +

@@ -27,6 +27,7 @@ import { TOOLS_HONORARIOS } from "./honorarios";
 import { TOOLS_MODELOS_META } from "./modelos-meta";
 import { TOOLS_OPERACAO } from "./operacao";
 import { TOOLS_RETENCAO } from "./retencao";
+import { TOOLS_RETORNO_DA_EQUIPE } from "./retorno-da-equipe";
 import type { McpToolCatalogEntry } from "./tipos";
 
 export type { McpToolCatalogEntry } from "./tipos";
@@ -45,6 +46,7 @@ export const TOOL_CATALOG: ReadonlyArray<McpToolCatalogEntry> = [
   ...TOOLS_OPERACAO,
   ...TOOLS_RETENCAO,
   ...TOOLS_MODELOS_META,
+  ...TOOLS_RETORNO_DA_EQUIPE,
 ];
 
 /**

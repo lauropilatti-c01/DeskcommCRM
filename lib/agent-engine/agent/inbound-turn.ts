@@ -317,6 +317,7 @@ import type { DependenciasDoPonto } from '@/lib/ai/decisao/ponto';
 import { perguntarUrgenciaAoJev, registrarUrgenciaDoJev } from '@/lib/ai/decisao/urgencia';
 import { fusoDaOrganizacao } from './fuso-da-org';
 import { renderAgora } from '@/lib/tempo/agora';
+import { blocoDoRetornoDaEquipe, concluirPassagemCombinada, lerMarcaDoRetorno, lerRespostaAoRetorno, tirarMarcaDoRetorno, type EstadoDaResposta } from '@/lib/followup/retorno-da-equipe';
 import { decidirElegibilidadeDaConversa } from '@/lib/ai/elegibilidade/consulta-pg';
 import {
   anotarUltimaInboundVista,
@@ -3739,9 +3740,51 @@ async function executarTurnoDoAgente(
   const inboundsPendentes = inboundsNaoRespondidos(semRespostasDeFormulario(openingContext.context.messages));
   // (C01, -c01.15) Com a passagem desligada, o pedido de uma pessoa não silencia: o caso
   // abre aqui, antes do modelo, e o turno segue com este bloco no contexto.
+  // (C01, -c01.34) Retorno pedido pela equipe com passagem combinada: a resposta do lead à pergunta
+  // fixa de passagem (`perguntaDaPassagem`) é decidida aqui, antes do modelo e do pedido genérico de
+  // pessoa. Aceite abre o caso; a conversa só passa à pessoa no fim do turno, com o recibo do aviso
+  // fixo (`concluirPassagemCombinada`). Recusa encerra o combinado; dúvida pede confirmação.
+  const escopoDoRetorno = { organizationId: tenantId, contactId: leadId, conversationId: input.conversationId };
+  const marcaDoRetorno =
+    !preview && input.inboundMessageId !== undefined && agentConfig !== null && agentConfig.casesEnabled
+      ? await lerMarcaDoRetorno(pool, escopoDoRetorno, clock())
+      : null;
+  const respostaAoRetorno: EstadoDaResposta = marcaDoRetorno
+    ? await lerRespostaAoRetorno(pool, escopoDoRetorno, marcaDoRetorno)
+    : 'sem_oferta';
+  // O primeiro nome da pessoa combinada entra no alvo do portão de promessa (ver `send_message`).
+  const nomeDaPassagemCombinada = marcaDoRetorno?.transferir_para_nome ? marcaDoRetorno.transferir_para_nome.trim().split(/\s+/).slice(0, 1) : [];
+  let passagemCombinada = 'nenhuma' as 'nenhuma' | 'caso_aberto' | 'concluida';
+  let casoDaPassagemAbertoEm: string | null = null;
+  if (marcaDoRetorno && respostaAoRetorno === 'recusa') {
+    await tirarMarcaDoRetorno(pool, escopoDoRetorno, marcaDoRetorno.retorno_id);
+    runLog.info('retorno da equipe: cliente recusou a passagem', { retorno_id: marcaDoRetorno.retorno_id });
+  } else if (marcaDoRetorno && respostaAoRetorno === 'aceite' && agentConfig !== null) {
+    const pessoa = marcaDoRetorno.transferir_para_nome!;
+    casoDaPassagemAbertoEm = clock().toISOString();
+    const caso = await openCase(
+      pool,
+      { tenantId, conversationId: input.conversationId, agentId: agentConfig.agentId },
+      {
+        title: `Cliente aceitou falar com ${pessoa}`,
+        summary: `Retorno pedido${marcaDoRetorno.pedido_por_nome ? ` por ${marcaDoRetorno.pedido_por_nome}` : ' pela equipe'}: "${marcaDoRetorno.o_que_perguntar}". Resposta do cliente: "${inboundsPendentes.join(' / ').slice(0, 400)}".`,
+        blocker: `Combinado com a equipe: ${pessoa} continua esta conversa.`,
+        contextSnapshot: {
+          contact_name: openingContext.context.contact.name,
+          last_messages: openingContext.context.messages.slice(-5).map((m) => ({ direction: m.direction, body: m.body })),
+        },
+        kind: 'outro',
+      },
+    );
+    if (!caso.ok && caso.error.code !== 'case_already_open') throw new Error(`retorno da equipe: caso da passagem não abriu (${caso.error.code})`);
+    passagemCombinada = 'caso_aberto';
+    runLog.info('retorno da equipe: cliente aceitou; caso aberto antes do aviso', { retorno_id: marcaDoRetorno.retorno_id });
+  }
+
   let blocoDoPedidoDePessoa = '';
   const pediuPessoa =
     !preview &&
+    passagemCombinada !== 'caso_aberto' &&
     inboundsPendentes.some(
       (texto) =>
         detectHumanHandoffRequest(texto) ||
@@ -4763,7 +4806,7 @@ async function executarTurnoDoAgente(
   // Spec 15 (Wave 4 lê este flag): true quando open_human_case abriu um caso NESTE
   // turno — aqui só declara e seta; o consumo (ex.: guardrail de promessa) é da Wave 4.
   // (C01, -c01.15) O pedido de uma pessoa com a passagem desligada já abriu o caso.
-  let openedCaseThisTurn = blocoDoPedidoDePessoa !== '';
+  let openedCaseThisTurn = blocoDoPedidoDePessoa !== '' || passagemCombinada === 'caso_aberto';
   // Wave 4 — contador do fail-safe do guardrail anti-alucinação (case_promise_without_case):
   // 1º veto no turno é erro-de-ensino (o modelo re-tenta); persistir uma 2ª vez aciona o
   // auto-abre-caso (ver send_message.execute). Por turno (closure), nunca cross-turno.
@@ -5534,7 +5577,9 @@ async function executarTurnoDoAgente(
             // "Fulano") — o mesmo vocabulário que `matchesHandoffKeyword` já usa do lado
             // do CLIENTE, agora somado ao alvo genérico do `casePromiseGate` do lado do
             // que o MODELO promete. Ver `GateContext.humanPromiseExtraTargets`.
-            humanPromiseExtraTargets: agentConfig?.handoffKeywords ?? [],
+            // (C01, -c01.34) Com o retorno da equipe ativo, "vou te passar para a <pessoa>" sem o caso
+            // também é promessa: o nome da pessoa combinada entra no alvo.
+            humanPromiseExtraTargets: agentConfig?.handoffKeywords?.concat(nomeDaPassagemCombinada) ?? nomeDaPassagemCombinada,
             // A rede contra vazamento de vocabulário interno arma AQUI e só aqui: este é
             // o único corpo escrito pelo MODELO, e o único caminho em que o veto vira
             // erro instrutivo que ele pode consertar no turno seguinte. O `send_template`
@@ -7366,6 +7411,7 @@ async function executarTurnoDoAgente(
       splitHint,
       caseAwaitingLeadBlock,
       blocoDoPedidoDePessoa,
+      marcaDoRetorno ? blocoDoRetornoDaEquipe(marcaDoRetorno, respostaAoRetorno) : '',
       roteiro?.bloco ?? '',
       preview?.feedback ? '## Revisão humana deste atendimento\n' + preview.feedback : '',
     ].filter((b) => b !== '');
@@ -7644,6 +7690,22 @@ async function executarTurnoDoAgente(
       await passarAoHumanoSemResposta(turn.corte);
     }
 
+    // (C01, -c01.34) Aceite do retorno da equipe: a conversa passa à pessoa só com o recibo do aviso
+    // fixo enviado neste turno e, numa transação, com a mesma marca e tudo ainda valendo.
+    if (passagemCombinada === 'caso_aberto' && marcaDoRetorno && casoDaPassagemAbertoEm && runError === null) {
+      try {
+        const r = await concluirPassagemCombinada(pool, escopoDoRetorno, marcaDoRetorno, liveJob().id, casoDaPassagemAbertoEm);
+        if (r === 'atribuida') {
+          passagemCombinada = 'concluida';
+          passadoAoHumano = true;
+          passouParaAEquipe = true;
+          pararDigitando();
+        }
+        runLog.info('retorno da equipe: passagem combinada', { retorno_id: marcaDoRetorno.retorno_id, resultado: r });
+      } catch (err) {
+        noteRunError(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
     if (runError !== null) {
       throw runError; // job falha → retry da fila; o ledger segura duplicata de envio
     }

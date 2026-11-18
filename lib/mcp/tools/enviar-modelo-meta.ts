@@ -81,7 +81,11 @@ type Sessao = {
   meta_waba_id: string;
 };
 
-async function preparar(input: Entrada, ctx: McpContext) {
+/** (C01) Também usada pelo retorno pedido pela equipe (`retorno-da-equipe.ts`): mesma conferência do modelo. */
+export async function preparar(
+  input: Pick<Entrada, "conversation_id" | "nome" | "idioma" | "valores" | "chave_de_envio">,
+  ctx: Pick<McpContext, "supabase" | "organizationId">,
+) {
   const { data: conversa, error: erroConversa } = await ctx.supabase
     .from("conversations")
     .select("id, contact_id, channel_session_id, is_group")

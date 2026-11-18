@@ -58,8 +58,8 @@ export function createMcpServer(
 
   for (const tool of allTools) {
     if (deModuloDesligado(tool.name, modulosLigados)) continue;
-    // Concessão individual de envio: não anunciar a capacidade antes de concedida.
-    if (tool.requiresScope === "meta_templates:send" && !auth.scopes.includes("meta_templates:send")) continue;
+    // Concessão individual (envio de modelo; retorno pedido pela equipe): não anunciar a capacidade antes de concedida.
+    if ((tool.requiresScope === "meta_templates:send" || tool.requiresScope === "followups:person") && !auth.scopes.includes(tool.requiresScope)) continue;
     if (deCapacidadeDesligada(tool.name, capacidadesLigadas)) continue;
     server.registerTool(
       tool.name,

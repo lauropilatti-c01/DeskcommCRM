@@ -3048,6 +3048,7 @@ export const DICIONARIO: Traducoes = {
   "Concluída": { es: "Concluida" },
   Cancelada: { es: "Cancelada" },
   "Não disparada": { es: "No disparada" },
+  "Sem confirmação do envio": { es: "Sin confirmación del envío" },
   "Fluxo criado.": { es: "Flujo creado." },
   "Follow-up cancelado.": { es: "Seguimiento cancelado." },
   "Retorno cancelado.": { es: "Seguimiento cancelado." },
