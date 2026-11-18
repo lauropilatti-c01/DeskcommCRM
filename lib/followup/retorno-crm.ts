@@ -77,6 +77,13 @@ function paraRetorno(row: LinhaDeCron): RetornoAgendado {
   };
 }
 
+/** Erro do agendamento quando a conversa do pedido da equipe deixou de ser a atual do contato. */
+export const CONVERSA_DIFERENTE = "retorno_conversa_diferente";
+function conversaDoPedido(payload: { equipe?: Record<string, unknown> } | undefined): string | null {
+  const c = payload?.equipe?.conversation_id;
+  return typeof c === "string" ? c : null;
+}
+
 /**
  * Adaptador do `RetornoDb` sobre o Supabase.
  *
@@ -117,7 +124,20 @@ function adaptadorSupabase(admin: SupabaseClient, trava?: TravaDeEfeito): Retorn
     },
 
     async insere(orgId, input) {
-      const boundary = await beginServiceAtOrigin(admin, orgId, input.contactId);
+      // (C01, -c01.34) Pedido da equipe nasce preso a uma conversa: o banco confere, no mesmo
+      // passo que abre o atendimento, que ela ainda é a atual do contato. Nada é gravado se não for.
+      const esperada = conversaDoPedido(input.payload);
+      let observada: unknown;
+      if (esperada) {
+        const { data, error } = await admin.rpc("fn_service_boundary", { p_org: orgId, p_conversation: esperada });
+        if (error) throw new Error(`retorno_boundary_failed: ${error.message}`);
+        if (!data || (data as { contact_id?: unknown }).contact_id !== input.contactId) throw new Error(CONVERSA_DIFERENTE);
+        observada = data;
+      }
+      const boundary = await beginServiceAtOrigin(admin, orgId, input.contactId, undefined, observada).catch((e: unknown) => {
+        throw esperada && /service_stale/.test(String((e as { message?: unknown })?.message ?? e)) ? new Error(CONVERSA_DIFERENTE) : e;
+      });
+      if (esperada && boundary.conversation_id !== esperada) throw new Error(CONVERSA_DIFERENTE);
       await trava?.conferir();
       const { data, error } = await admin
         .from("cron_jobs")
@@ -147,6 +167,11 @@ function adaptadorSupabase(admin: SupabaseClient, trava?: TravaDeEfeito): Retorn
       if (erro) throw new Error(`retorno_query_failed: ${erro.message}`);
       if (!atual) return null;
       const linha = atual as unknown as LinhaDeCron;
+      const esperada = conversaDoPedido(input.payload);
+      if (esperada && linha.payload?.conversation_id !== esperada) return null;
+      // (C01, -c01.34) Só substitui o pedido que a pessoa viu na prévia; outro no meio vence.
+      const substitui = (input.payload?.equipe as { substitui_pedido_id?: unknown } | undefined)?.substitui_pedido_id;
+      if (esperada && (linha.payload?.equipe as { pedido_id?: unknown } | undefined)?.pedido_id !== substitui) return null;
       if (new Date(linha.next_run_at).getTime() !== Date.parse(anterior.quando) ||
           texto(linha.payload?.promised_at) !== anterior.prometidoPara) return null;
       await trava?.conferir();

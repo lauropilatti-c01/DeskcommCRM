@@ -52,11 +52,10 @@ type Recusa = { recusa: string; mensagem: string; nenhum_envio_realizado: true }
 const recusa = (codigo: string, mensagem: string): Recusa => ({ recusa: codigo, mensagem, nenhum_envio_realizado: true });
 
 /** Só pessoa, com a chave ligada a ela. Devolve a pessoa ou a recusa pronta. */
-export async function pessoaOuRecusa(ctx: McpContext, concessao: "meta_templates:write" | "meta_templates:send" | "followups:person" = ESCOPO_CRIAR_MODELO_META): Promise<{ nome: string | null } | Recusa> {
-  const assunto = concessao === "followups:person" ? "O retorno pedido pela equipe" : "Modelos da Meta";
+export async function pessoaOuRecusa(ctx: McpContext, concessao: "meta_templates:write" | "meta_templates:send" = ESCOPO_CRIAR_MODELO_META): Promise<{ nome: string | null } | Recusa> {
   // `requiresRole` não separa: o agente (ai_operator) fica acima de agent.
   if (ctx.actor.type === "ai_agent" || ctx.role === "ai_operator") {
-    return recusa("so_pessoa", `${assunto}: é da equipe, pelo Claude de cada pessoa. O agente de atendimento não usa.`);
+    return recusa("so_pessoa", "Modelos da Meta são das atendentes, pelo Claude delas. O agente de atendimento não os usa.");
   }
   const pessoa = await pessoaDaChave(ctx.supabase, ctx.organizationId, ctx.apiTokenId);
   if (pessoa) return { nome: pessoa.nome };
@@ -77,7 +76,7 @@ export async function pessoaOuRecusa(ctx: McpContext, concessao: "meta_templates
   }
   return recusa(
     "chave_sem_pessoa",
-    `Esta chave não está ligada a uma pessoa da equipe nem tem a permissão para isto (${assunto.toLowerCase()}). Peça ao administrador.`,
+    "Esta chave não está ligada a uma pessoa da equipe nem tem a permissão de modelos. Peça ao administrador.",
   );
 }
 

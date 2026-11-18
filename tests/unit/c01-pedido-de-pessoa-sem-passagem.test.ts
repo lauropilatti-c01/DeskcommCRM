@@ -507,7 +507,8 @@ describe('(C01, -c01.15, P1) fiação do turno automático', () => {
 
   it('o pedido conta com os detectores de sempre, sobre os inbounds pendentes, fora do preview', () => {
     expect(turno).toMatch(
-      /const pediuPessoa =\s*!preview &&\s*inboundsPendentes\.some\(\s*\(texto\) =>\s*detectHumanHandoffRequest\(texto\) \|\|\s*\(agentConfig !== null && matchesHandoffKeyword\(texto, agentConfig\.handoffKeywords\)\),?\s*\);/,
+      // (C01, -c01.34) O aceite da passagem combinada (caso já aberto antes) não vira pedido genérico de pessoa.
+      /const pediuPessoa =\s*!preview &&\s*passagemCombinada !== 'caso_aberto' &&\s*inboundsPendentes\.some\(\s*\(texto\) =>\s*detectHumanHandoffRequest\(texto\) \|\|\s*\(agentConfig !== null && matchesHandoffKeyword\(texto, agentConfig\.handoffKeywords\)\),?\s*\);/,
     );
   });
 
@@ -540,7 +541,7 @@ describe('(C01, -c01.15, P1) fiação do turno automático', () => {
 
   it('o bloco entra no contexto do modelo e o caso do pedido conta como aberto no turno', () => {
     expect(turno).toMatch(/caseAwaitingLeadBlock,\s*blocoDoPedidoDePessoa,/);
-    expect(turno).toMatch(/let openedCaseThisTurn = blocoDoPedidoDePessoa !== '';/);
+    expect(turno).toMatch(/let openedCaseThisTurn = blocoDoPedidoDePessoa !== '' \|\| passagemCombinada === 'caso_aberto';/);
   });
 
   it('o bloco manda dizer que vai verificar e já retorna, sem dizer que chamou alguém e sem vender', () => {

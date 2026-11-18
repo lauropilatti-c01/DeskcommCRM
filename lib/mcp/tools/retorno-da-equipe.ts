@@ -3,22 +3,30 @@
  * Concessão individual `followups:person` (o servidor nem lista sem ela); o agente é recusado.
  * Regras do disparo e da passagem combinada: `lib/followup/retorno-da-equipe.ts`.
  */
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
+import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
+import { pessoaDaChave } from "@/lib/comercial-operacoes/consultas";
+import { veAConversa } from "@/lib/escalacao/caso-para-atendente.handler";
 import { JANELA_RETORNO_C01 } from "@/lib/followup/c01-retorno";
 import {
   ESCOPO_RETORNO_DA_EQUIPE,
-  MARCA_DO_RETORNO,
   ORIGEM_EQUIPE,
+  conteudoDoModelo,
+  mesmoPedido,
   modoPelaJanela,
+  pedidoDaEquipeSchema,
+  reciboDoEnvio,
   resolverPessoa,
+  tirarMarcaDoRetorno,
   type PedidoDaEquipe,
 } from "@/lib/followup/retorno-da-equipe";
 import {
   agendaRetornoNoCrm,
   cancelaRetornoNoCrm,
+  CONVERSA_DIFERENTE,
   listaRetornosNoCrm,
   type DepsDoRetorno,
 } from "@/lib/followup/retorno-crm";
@@ -26,7 +34,7 @@ import type { RetornoAgendado } from "@/lib/followup/retorno";
 import type { McpContext, McpToolDefinition } from "../types";
 import { resolveUserNames } from "./_users";
 import { preparar } from "./enviar-modelo-meta";
-import { codigoDaPrevia, pessoaOuRecusa } from "./modelos-meta";
+import { codigoDaPrevia } from "./modelos-meta";
 
 const JANELA_MS = 30 * 60 * 1000;
 const nada = (recusa: string, mensagem: string) => ({ recusa, mensagem, nenhum_agendamento_realizado: true as const });
@@ -39,7 +47,7 @@ const RECUSA_DO_AGENDADOR: Record<string, string> = {
   instante_fora_da_janela: "Esse horário está perto demais ou longe demais para um retorno.",
   horario_nao_permitido: "A Marina só escreve das 8h às 21h de Brasília. Escolha um horário dentro dessa faixa.",
   ja_existe_retorno: "Este contato já tem um retorno marcado.",
-  retorno_alterado: "O retorno que existia mudou enquanto você confirmava. Prepare de novo.",
+  retorno_alterado: "O retorno deste contato mudou enquanto você confirmava (outro pedido ou outra conversa). Prepare de novo.",
   contato_inexistente: "Não encontrei o contato desta conversa.",
 };
 
@@ -102,6 +110,56 @@ async function conversaDe(ctx: McpContext, id: string) {
   };
 }
 
+type Recusa = { recusa: string; mensagem: string };
+/**
+ * Quem pede é uma PESSOA ativa (chave com um vínculo `pessoa:`), que alcança ESTA conversa pela
+ * mesma regra do banco (`fn_can_view_conversation`): gestor vê todas; atendente, as dela e as que
+ * o modo da empresa deixa ver. Conferido na prévia, na confirmação e no cancelamento.
+ */
+async function pessoaComAlcance(ctx: McpContext, conversationId: string): Promise<{ user_id: string; nome: string | null } | Recusa> {
+  if (ctx.actor.type === "ai_agent" || ctx.role === "ai_operator")
+    return { recusa: "so_pessoa", mensagem: "Retorno pedido pela equipe é das pessoas, pelo Claude delas. O agente de atendimento não usa." };
+  const pessoa = await pessoaDaChave(ctx.supabase, ctx.organizationId, ctx.apiTokenId);
+  if (!pessoa)
+    return { recusa: "chave_sem_pessoa", mensagem: "Esta chave não está ligada a uma pessoa ativa da equipe. Peça ao administrador." };
+  const [{ data: membro }, { data: cv }, { data: org }] = await Promise.all([
+    ctx.supabase.from("user_organizations").select("role").eq("organization_id", ctx.organizationId)
+      .eq("user_id", pessoa.user_id).is("revoked_at", null).maybeSingle(),
+    ctx.supabase.from("conversations").select("assigned_to_user_id").eq("organization_id", ctx.organizationId)
+      .eq("id", conversationId).maybeSingle(),
+    ctx.supabase.from("organizations").select("visibility_mode:settings->>visibility_mode").eq("id", ctx.organizationId).maybeSingle(),
+  ]);
+  const papel = String((membro as { role?: unknown } | null)?.role ?? "");
+  const atribuida = ((cv as { assigned_to_user_id?: string | null } | null)?.assigned_to_user_id) ?? null;
+  const modo = ((org as { visibility_mode?: string | null } | null)?.visibility_mode) ?? null;
+  const alcanca = cv !== null && (["manager", "admin"].includes(papel) || (papel === "agent" && veAConversa(modo, atribuida, pessoa.user_id)));
+  return alcanca ? pessoa : { recusa: "sem_alcance", mensagem: "Você não tem acesso a esta conversa no CRM. Nada mudou." };
+}
+
+/** Identidade do pedido: a mesma confirmação dá sempre o mesmo id (repetir não cria outro). */
+function pedidoIdDe(ctx: McpContext, codigo: string): string {
+  const h = createHash("sha256").update(`c01:retorno-da-equipe:pedido:${ctx.organizationId}:${ctx.apiTokenId}:${codigo}`).digest("hex").split("");
+  h[12] = "4";
+  h[16] = "89ab"[parseInt(h[16]!, 16) & 3]!;
+  const x = h.join("");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
+}
+
+type LinhaDoPedido = { id: string; enabled: boolean; cancelled_at: string | null; cancel_reason: string | null; last_error: string | null; next_run_at: string; payload: Record<string, unknown> | null };
+async function linhasDoPedido(ctx: McpContext, contactId: string, filtro: { pedidoId: string } | { conversationId: string }): Promise<LinhaDoPedido[]> {
+  const [campo, valor] = "pedidoId" in filtro ? ["pedido_id", filtro.pedidoId] : ["conversation_id", filtro.conversationId];
+  const { rows } = await getRequestPool().query<LinhaDoPedido>(
+    `/* c01:retorno-equipe:linhas */ select id, enabled, cancelled_at, cancel_reason, last_error, next_run_at, payload from cron_jobs
+      where organization_id = $1 and contact_id = $2 and kind = 'at' and job_kind = 'followup_turn'
+        and payload->>'source' = $4 and payload->'equipe'->>'${campo}' = $3
+      order by created_at desc limit 20`,
+    [ctx.organizationId, contactId, valor, ORIGEM_EQUIPE],
+  );
+  return rows;
+}
+const viva = (l: LinhaDoPedido) => l.enabled && l.cancelled_at === null;
+const pedidoDa = (l: LinhaDoPedido | null | undefined) => pedidoDaEquipeSchema.safeParse(l?.payload?.equipe).data ?? null;
+
 async function retornoVivo(ctx: McpContext, contactId: string): Promise<RetornoAgendado | null> {
   const r = await listaRetornosNoCrm(depsDe(ctx), { contactId }, { limite: 20 });
   return r.ok ? (r.retornos.find((x) => x.situacao === "agendado") ?? null) : null;
@@ -144,12 +202,24 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
     confirmar: a.confirmar,
   }),
   handler: async (input: Entrada, ctx) => {
-    const quem = await pessoaOuRecusa(ctx, ESCOPO_RETORNO_DA_EQUIPE);
+    const quem = await pessoaComAlcance(ctx, input.conversation_id);
     if ("recusa" in quem) return { ...quem, nenhum_agendamento_realizado: true };
     const conversa = await conversaDe(ctx, input.conversation_id);
     if (!conversa) return nada("conversa_indisponivel", "Não consegui conferir esta conversa (grupo, contato bloqueado ou pessoal). Nada foi agendado.");
     const prometido = new Date(input.quando);
     if (!Number.isFinite(+prometido)) return nada("instante_invalido", RECUSA_DO_AGENDADOR.instante_invalido!);
+    const recebido = input.codigo_de_confirmacao?.toUpperCase() ?? "";
+
+    // Confirmação repetida ou atrasada: o mesmo código é o mesmo pedido. Vivo, já está agendado;
+    // cancelado, substituído ou disparado, não renasce.
+    if (input.confirmar && /^[A-F0-9]{16}$/.test(recebido)) {
+      const linhas = await linhasDoPedido(ctx, conversa.contactId, { pedidoId: pedidoIdDe(ctx, recebido) });
+      const vivaDoPedido = linhas.find(viva);
+      if (vivaDoPedido)
+        return { etapa: "agendado", ja_estava_agendado: true, retorno_id: vivaDoPedido.id, contato: { nome: conversa.nome, telefone: conversa.telefone }, quando_em_brasilia: emBrasilia(vivaDoPedido.next_run_at) };
+      if (linhas.length > 0)
+        return nada("pedido_encerrado", "Este pedido já foi cancelado, trocado ou disparado. Para marcar de novo, prepare um pedido novo. Nada foi agendado.");
+    }
 
     let modelo: PedidoDaEquipe["modelo"] = null;
     let mensagemDoModelo: unknown = null;
@@ -159,7 +229,15 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
         ctx,
       );
       if ("recusa" in p) return { ...p, nenhum_agendamento_realizado: true };
-      modelo = { nome: p.modelo.name, idioma: p.modelo.language, valores: p.snapshot.valores, contrato: p.modelo.contract_hash, channel_session_id: p.sessao.id };
+      modelo = {
+        nome: p.modelo.name,
+        idioma: p.modelo.language,
+        valores: p.snapshot.valores,
+        contrato: p.modelo.contract_hash,
+        channel_session_id: p.sessao.id,
+        conteudo: conteudoDoModelo(p.mensagem),
+        destino: p.snapshot.destinatario ?? null,
+      };
       mensagemDoModelo = p.mensagem;
     } else if (modoPelaJanela(conversa.ultimaDoLead, prometido) === "modelo") {
       return nada(
@@ -183,20 +261,48 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
 
     const motivo = motivoDe(quem.nome, input.o_que_perguntar);
     const existente = await retornoVivo(ctx, conversa.contactId);
+    let doExistente: PedidoDaEquipe | null = null;
     if (existente) {
       if (existente.origem !== ORIGEM_EQUIPE)
         return nada("retorno_da_marina", `Este contato já tem um retorno marcado pela própria Marina para ${emBrasilia(existente.quando)}. Nada foi agendado.`);
-      const igual = existente.motivo === motivo && existente.prometidoPara !== null && +new Date(existente.prometidoPara) === +prometido;
+      const { rows } = await getRequestPool().query<LinhaDoPedido>(
+        `/* c01:retorno-equipe:existente */ select id, enabled, cancelled_at, cancel_reason, last_error, next_run_at, payload from cron_jobs
+          where organization_id = $1 and id = $2`,
+        [ctx.organizationId, existente.id],
+      );
+      doExistente = pedidoDa(rows[0]);
+      if (!doExistente)
+        return nada("retorno_alterado", RECUSA_DO_AGENDADOR.retorno_alterado!);
+      if (doExistente.conversation_id !== input.conversation_id)
+        return nada("retorno_noutra_conversa", `Este contato já tem um retorno pedido pela equipe noutra conversa, para ${emBrasilia(existente.quando)}. Cancele aquele, pela conversa dele, antes de pedir este. Nada foi agendado.`);
+    }
+
+    const pedidoBase: Omit<PedidoDaEquipe, "pedido_id" | "agendado_em"> = {
+      conversation_id: input.conversation_id,
+      pedido_por_user_id: quem.user_id,
+      substitui_pedido_id: doExistente?.pedido_id ?? null,
+      pedido_por_nome: quem.nome,
+      o_que_perguntar: input.o_que_perguntar,
+      transferir_para_user_id: alvo?.user_id ?? null,
+      transferir_para_nome: alvo?.nome ?? null,
+      modo: modelo ? "modelo" : "agente",
+      modelo,
+    };
+    if (existente && doExistente) {
+      const igual =
+        mesmoPedido(doExistente, { ...pedidoBase, pedido_id: doExistente.pedido_id, agendado_em: doExistente.agendado_em }) &&
+        existente.prometidoPara !== null && +new Date(existente.prometidoPara) === +prometido;
       if (igual)
         return { etapa: "agendado", ja_estava_agendado: true, retorno_id: existente.id, contato: { nome: conversa.nome, telefone: conversa.telefone }, quando_em_brasilia: emBrasilia(existente.quando) };
       if (!input.substituir)
         return nada("ja_existe_retorno", `Este contato já tem um retorno pedido pela equipe para ${emBrasilia(existente.quando)}. Para trocar, prepare de novo com substituir:true. Nada foi agendado.`);
     }
 
-    const estavel = [input.conversation_id, prometido.toISOString(), input.o_que_perguntar, alvo?.user_id ?? null, modelo, existente?.id ?? null];
+    // A prévia assina o pedido inteiro e o pedido que ele substitui: qualquer mudança no meio invalida o código.
+    const estavel = [prometido.toISOString(), pedidoBase, existente?.id ?? null];
     const janela = Math.floor(Date.now() / JANELA_MS);
     const codigo = (j: number) =>
-      codigoDaPrevia({ organizationId: ctx.organizationId, apiTokenId: ctx.apiTokenId, wabaId: "-" }, { nome: "retorno", idioma: "-", categoria: "UTILITY" }, estavel, j, "c01:retorno-da-equipe:v1");
+      codigoDaPrevia({ organizationId: ctx.organizationId, apiTokenId: ctx.apiTokenId, wabaId: "-" }, { nome: "retorno", idioma: "-", categoria: "UTILITY" }, estavel, j, "c01:retorno-da-equipe:v2");
     const resumo = {
       contato: { nome: conversa.nome, telefone: conversa.telefone },
       quando_em_brasilia: emBrasilia(prometido.toISOString()),
@@ -204,10 +310,12 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
         ? `Envia o modelo aprovado "${modelo.nome}" com o texto abaixo e conversa a partir da resposta, sobre: "${input.o_que_perguntar}".`
         : `Escreve ao cliente sobre: "${input.o_que_perguntar}". Se o cliente responder depois das 24 horas, nada é enviado.`,
       ...(mensagemDoModelo ? { mensagem_do_modelo: mensagemDoModelo } : {}),
-      se_o_cliente_aceitar: alvo ? `a conversa passa para ${alvo.nome}` : "a conversa segue com a Marina",
-      se_recusar_ou_nao_responder: "a Marina agradece e encerra; a conversa não passa para ninguém",
+      se_o_cliente_aceitar: alvo
+        ? `a Marina pergunta se o cliente quer falar com ${alvo.nome}; só com um sim a essa pergunta ela avisa e passa a conversa`
+        : "a conversa segue com a Marina",
+      se_recusar_ou_nao_responder: "a conversa não passa para ninguém",
       antes_de_enviar:
-        "Na hora, nada é enviado se o cliente já comprou, se respondeu antes, se uma pessoa assumiu a conversa, se o contato foi bloqueado ou fora das 8h às 21h.",
+        "Na hora, nada é enviado se o cliente já comprou, se respondeu antes, se uma pessoa assumiu a conversa, se a Marina foi pausada, se o contato foi bloqueado, se o modelo mudou ou fora das 8h às 21h.",
       ...(existente ? { substitui_o_retorno_de: emBrasilia(existente.quando) } : {}),
     };
     if (!input.confirmar)
@@ -220,50 +328,37 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
         valido_ate: new Date((janela + 2) * JANELA_MS).toISOString(),
         proximo_passo: "Mostre a prévia inteira. Só depois do OK da pessoa, repita os mesmos dados com confirmar:true e este código.",
       };
-    const recebido = input.codigo_de_confirmacao?.toUpperCase() ?? "";
     if (!/^[A-F0-9]{16}$/.test(recebido) || ![janela, janela - 1].some((j) => timingSafeEqual(Buffer.from(recebido), Buffer.from(codigo(j)))))
       return nada("previa_invalida", "A prévia venceu ou os dados mudaram. Prepare de novo e peça a confirmação.");
 
-    const pedido: PedidoDaEquipe = {
-      pedido_por_nome: quem.nome,
-      o_que_perguntar: input.o_que_perguntar,
-      transferir_para_user_id: alvo?.user_id ?? null,
-      transferir_para_nome: alvo?.nome ?? null,
-      modo: modelo ? "modelo" : "agente",
-      modelo,
-      agendado_em: new Date().toISOString(),
-    };
-    const r = await agendaRetornoNoCrm(depsDe(ctx), { contactId: conversa.contactId }, {
-      motivo,
-      prometidoPara: prometido.toISOString(),
-      promessa: input.o_que_perguntar,
-      contexto: null,
-      source: ORIGEM_EQUIPE,
-      equipe: pedido,
-      ...(existente ? { substituirRetornoId: existente.id } : {}),
-    });
-    if (!r.ok) return nada(r.codigo, `${RECUSA_DO_AGENDADOR[r.codigo] ?? "O retorno não foi agendado."} Nada foi agendado.`);
-
-    // O agendador ancora na conversa vigente do contato; se não for a pedida, desfaz em vez de escrever noutra.
-    const { data: job } = await ctx.supabase
-      .from("cron_jobs")
-      .select("payload")
-      .eq("organization_id", ctx.organizationId)
-      .eq("id", r.retorno.id)
-      .maybeSingle();
-    const naConversa = (job?.payload as { conversation_id?: string } | null)?.conversation_id;
-    if (naConversa !== input.conversation_id) {
-      await cancelaRetornoNoCrm(depsDe(ctx), r.retorno.id, { motivo: "Conversa diferente da pedida; desfeito na hora" });
-      return nada("conversa_diferente", "O contato tem outra conversa em andamento; o retorno foi desfeito na hora. Abra a conversa mais recente e peça de novo.");
+    const pedido: PedidoDaEquipe = { ...pedidoBase, pedido_id: pedidoIdDe(ctx, recebido), agendado_em: new Date().toISOString() };
+    let r: Awaited<ReturnType<typeof agendaRetornoNoCrm>>;
+    try {
+      // O agendador grava só se a conversa pedida ainda é a atual do contato e, na troca, se o
+      // pedido substituído é o da prévia: tudo sob a trava do contato, antes de qualquer escrita.
+      r = await agendaRetornoNoCrm(depsDe(ctx), { contactId: conversa.contactId }, {
+        motivo,
+        prometidoPara: prometido.toISOString(),
+        promessa: input.o_que_perguntar,
+        contexto: null,
+        source: ORIGEM_EQUIPE,
+        equipe: pedido,
+        ...(existente ? { substituirRetornoId: existente.id } : {}),
+      });
+    } catch (err) {
+      if ((err as Error)?.message === CONVERSA_DIFERENTE)
+        return nada("conversa_diferente", "O contato tem outra conversa em andamento. Abra a conversa mais recente e peça de novo. Nada foi agendado.");
+      throw err;
     }
-    const relido = await retornoVivo(ctx, conversa.contactId);
-    if (relido?.id !== r.retorno.id)
+    if (!r.ok) return nada(r.codigo, `${RECUSA_DO_AGENDADOR[r.codigo] ?? "O retorno não foi agendado."} Nada foi agendado.`);
+    const relido = (await linhasDoPedido(ctx, conversa.contactId, { pedidoId: pedido.pedido_id })).find(viva);
+    if (!relido || relido.id !== r.retorno.id)
       return nada("nao_confirmado", "Não consegui confirmar o retorno depois de gravar. Confira a conversa antes de dizer que ficou agendado.");
     return {
       etapa: "agendado",
       retorno_id: relido.id,
       contato: { nome: conversa.nome, telefone: conversa.telefone },
-      quando_em_brasilia: emBrasilia(relido.quando),
+      quando_em_brasilia: emBrasilia(relido.next_run_at),
       se_o_cliente_aceitar: resumo.se_o_cliente_aceitar,
       ...(r.substituiu ? { substituiu_o_de: emBrasilia(r.substituiu.quando) } : {}),
     };
@@ -284,22 +379,68 @@ export const crmCancelarRetornoDaEquipe: McpToolDefinition<typeof cancelarShape>
   requiresRole: "agent",
   requiresScope: ESCOPO_RETORNO_DA_EQUIPE,
   handler: async (input, ctx) => {
-    const quem = await pessoaOuRecusa(ctx, ESCOPO_RETORNO_DA_EQUIPE);
+    const quem = await pessoaComAlcance(ctx, input.conversation_id);
     if ("recusa" in quem) return quem;
     const conversa = await conversaDe(ctx, input.conversation_id);
     if (!conversa) return { recusa: "conversa_indisponivel", mensagem: "Não consegui conferir esta conversa. Nada mudou." };
-    // A passagem combinada sai junto: depois do cancelamento a Marina não passa a conversa a ninguém.
-    await getRequestPool().query(
-      `/* c01:retorno-equipe:cancelar-marca */ update conversations set metadata = metadata - $3
-        where organization_id = $1 and id = $2 and metadata ? $3`,
-      [ctx.organizationId, input.conversation_id, MARCA_DO_RETORNO],
-    );
-    const vivo = await retornoVivo(ctx, conversa.contactId);
-    if (!vivo || vivo.origem !== ORIGEM_EQUIPE) return { etapa: "nada_a_cancelar", mensagem: "Não há retorno pedido pela equipe marcado para este contato." };
-    const r = await cancelaRetornoNoCrm(depsDe(ctx), vivo.id, { motivo: `Cancelado por ${quem.nome ?? "pessoa da equipe"}` });
-    if (!r.ok && r.codigo !== "ja_encerrado") return { recusa: r.codigo, mensagem: "Não consegui cancelar. Confira a conversa." };
-    const depois = await retornoVivo(ctx, conversa.contactId);
-    if (depois?.id === vivo.id) return { recusa: "nao_confirmado", mensagem: "O retorno continua marcado. Confira a conversa." };
-    return { etapa: "cancelado", contato: { nome: conversa.nome }, era_para: emBrasilia(vivo.quando), nenhum_envio_realizado: true };
+    const pool = getRequestPool();
+    // Mesma trava do disparo: ou o cancelamento entra antes do envio (e o envio desiste), ou espera o
+    // envio terminar e conta a verdade a partir do recibo.
+    const feito = await comTravaDeEfeito(pool, `callback:${ctx.organizationId}:${conversa.contactId}`, async (trava) => {
+      await trava.conferir();
+      const linhas = await linhasDoPedido(ctx, conversa.contactId, { conversationId: input.conversation_id });
+      const ultima = linhas[0];
+      const pedido = pedidoDa(ultima);
+      if (!ultima || !pedido) return { etapa: "nada_a_cancelar" as const };
+      const motivo = `Cancelado por ${quem.nome ?? "pessoa da equipe"}`;
+      const vivaDoPedido = linhas.find((l) => viva(l) && pedidoDa(l)?.pedido_id === pedido.pedido_id);
+      let cancelouAntes = false;
+      if (vivaDoPedido) {
+        const c = await cancelaRetornoNoCrm(depsDe(ctx), vivaDoPedido.id, { motivo });
+        cancelouAntes = c.ok;
+      }
+      if (!cancelouAntes) {
+        // Já disparou (ou disparando): a marca de cancelado no pedido barra o envio no último ponto.
+        await trava.db.query(
+          `/* c01:retorno-equipe:cancelar-disparado */ update cron_jobs set cancel_reason = coalesce(cancel_reason, $4), updated_at = now()
+            where organization_id = $1 and contact_id = $2 and payload->'equipe'->>'pedido_id' = $3`,
+          [ctx.organizationId, conversa.contactId, pedido.pedido_id, motivo.slice(0, 200)],
+        );
+      }
+      await tirarMarcaDoRetorno(trava.db, { organizationId: ctx.organizationId, conversationId: input.conversation_id }, pedido.pedido_id);
+      const { rows: jobs } = await trava.db.query<{ id: string; status: string }>(
+        `/* c01:retorno-equipe:job-do-pedido */ select id, status from job_queue
+          where organization_id = $1 and contact_id = $2 and payload->'equipe'->>'pedido_id' = $3 order by created_at desc limit 5`,
+        [ctx.organizationId, conversa.contactId, pedido.pedido_id],
+      );
+      let enviadoEm: string | null = null;
+      for (const j of jobs) enviadoEm ??= await reciboDoEnvio(trava.db, { organizationId: ctx.organizationId, conversationId: input.conversation_id }, j.id);
+      // Sem recibo, "nenhum envio" só quando é certo: cancelou antes do disparo, o disparo nem começou
+      // (a marca de cancelado o barra) ou terminou registrado como não enviado.
+      const doPedido = linhas.filter((l) => pedidoDa(l)?.pedido_id === pedido.pedido_id);
+      const naoSaiu =
+        cancelouAntes ||
+        jobs.every((j) => j.status === "pending") ||
+        (!jobs.some((j) => j.status === "running") && doPedido.every((l) => l.last_error?.startsWith("nao_enviado:")));
+      return { etapa: "ok" as const, enviadoEm, naoSaiu, quando: ultima.next_run_at };
+    });
+    if (feito.ocupado)
+      return { recusa: "em_envio", mensagem: "O retorno está saindo neste instante. Espere um minuto e peça de novo para ver o que aconteceu." };
+    const r = feito.resultado;
+    if (r.etapa === "nada_a_cancelar") return { etapa: "nada_a_cancelar", mensagem: "Não há retorno pedido pela equipe para esta conversa." };
+    if (r.enviadoEm)
+      return {
+        etapa: "ja_enviado",
+        contato: { nome: conversa.nome },
+        enviado_em_brasilia: emBrasilia(r.enviadoEm),
+        mensagem: "A mensagem do retorno já tinha saído. Desfiz só a passagem combinada: a conversa não passa a ninguém por causa deste pedido.",
+      };
+    if (r.naoSaiu)
+      return { etapa: "cancelado", contato: { nome: conversa.nome }, era_para: emBrasilia(r.quando), nenhum_envio_realizado: true };
+    return {
+      etapa: "cancelado_sem_confirmacao_do_envio",
+      contato: { nome: conversa.nome },
+      mensagem: "Desmarquei, mas o disparo já tinha começado. Confira a conversa para ver se a mensagem saiu.",
+    };
   },
 };

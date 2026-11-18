@@ -128,7 +128,9 @@ export async function cancelPendingCronsForLead(
   leadId: string,
 ): Promise<number> {
   const { rowCount } = await db.query(
-    `update cron_jobs set enabled = false, updated_at = now()
+    // (C01, -c01.34) O retorno pedido pela equipe desligado aqui não saiu: a lista mostra "não disparado".
+    `update cron_jobs set enabled = false, updated_at = now(),
+       last_error = case when payload->>'source' = 'equipe' then 'nao_enviado:atendimento_interrompido' else last_error end
      where organization_id = $1 and contact_id = $2 and enabled = true`,
     [tenantId, leadId],
   );
