@@ -93,6 +93,8 @@ const STATUS: Record<string, { rotulo: string; tom: TomDoStatus }> = {
   cancelada: { rotulo: "Cancelada", tom: "neutral" },
   // Desligada porque a empresa estava parada (scheduler: last_error=org_nao_operante).
   "não disparada": { rotulo: "Não disparada", tom: "warning" },
+  // (C01) Retorno pedido pela equipe já enfileirado, sem recibo do envio nem registro de não enviado.
+  "sem confirmação": { rotulo: "Sem confirmação do envio", tom: "warning" },
 };
 
 export function rotuloDoStatus(status: string, t: (texto: string) => string = (texto) => texto): string {

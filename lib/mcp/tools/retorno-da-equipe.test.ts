@@ -50,13 +50,15 @@ const QUANDO = new Date(Math.ceil((+AGORA + 3 * 3_600_000) / 60_000) * 60_000).t
 /** Linhas de `cron_jobs` do retorno da equipe, como o agendador as grava. */
 type Linha = { id: string; contact_id: string; enabled: boolean; cancelled_at: string | null; cancel_reason: string | null; last_error: string | null; next_run_at: string; payload: any };
 let cron: Linha[] = [];
-let jobs: Array<{ id: string; status: string; pedido_id: string }> = [];
+let jobs: Array<{ id: string; status: string; attempts?: number; pedido_id: string }> = [];
 let recibos: Record<string, string> = {};
 let chavesDaTrava: string[] = [];
 const sql = vi.fn(async (q: string, p: any[] = []) => {
   if (q.includes("c01:retorno-equipe:linhas")) {
-    const campo = q.includes("->>'pedido_id'") ? "pedido_id" : "conversation_id";
-    return { rows: cron.filter((l) => l.contact_id === p[1] && l.payload?.source === p[3] && l.payload?.equipe?.[campo] === p[2]) };
+    const doPedido = (e: any) => e?.pedido_id === p[2] || (e?.substituidos ?? []).includes(p[2]);
+    const daConversa = (e: any) => e?.conversation_id === p[2];
+    const filtro = q.includes("->>'pedido_id'") ? doPedido : daConversa;
+    return { rows: cron.filter((l) => l.contact_id === p[1] && l.payload?.source === p[3] && filtro(l.payload?.equipe)) };
   }
   if (q.includes("c01:retorno-equipe:existente")) return { rows: cron.filter((l) => l.id === p[1]) };
   if (q.includes("c01:retorno-equipe:job-do-pedido")) return { rows: jobs.filter((j) => j.pedido_id === p[2]) };
@@ -69,7 +71,7 @@ const sql = vi.fn(async (q: string, p: any[] = []) => {
   return { rows: [], rowCount: 0 };
 });
 
-function banco(o: { horasDesdeOLead?: number; escopos?: string[]; atribuidaA?: string | null; modo?: string } = {}) {
+function banco(o: { horasDesdeOLead?: number; escopos?: string[]; atribuidaA?: string | null; modo?: string | null; falhaEm?: string } = {}) {
   const tables: Record<string, any[]> = {
     conversations: [CONV, CONV_B].map((id) => ({
       id, organization_id: ORG, contact_id: "contato", channel_session_id: "s", is_group: false, assigned_to_user_id: o.atribuidaA ?? null,
@@ -94,7 +96,7 @@ function banco(o: { horasDesdeOLead?: number; escopos?: string[]; atribuidaA?: s
         select: () => q,
         eq: (k: string, v: any) => (filtros.push((r) => r[k] === v), q),
         is: (k: string, v: any) => (filtros.push((r) => r[k] === v), q),
-        maybeSingle: async () => ({ data: run().data[0] ?? null, error: null }),
+        maybeSingle: async () => (o.falhaEm === table ? { data: null, error: { message: "leitura falhou" } } : { data: run().data[0] ?? null, error: null }),
         then: (ok: any, bad: any) => Promise.resolve(run()).then(ok, bad),
       };
       return q;
@@ -126,9 +128,15 @@ beforeEach(() => {
   travaOcupada.valor = false;
   pessoa.mockResolvedValue({ user_id: U.u2, nome: "Maria Luísa L. de Cerqueira" });
   lista.mockImplementation(async () => ({ ok: true, retornos: cron.filter((l) => l.enabled && !l.cancelled_at).map(comoRetorno) }));
-  // O agendador dublado grava a linha (com o pedido) como o real, e substitui quando pedido.
+  // O agendador dublado grava a linha (com o pedido) como o real; na troca, como o real (`retorno-crm.ts`),
+  // reescreve a MESMA linha com o pedido novo, e o pedido antigo deixa de existir em `pedido_id`.
   agenda.mockImplementation(async (_d: unknown, ref: { contactId: string }, input: any) => {
-    if (input.substituirRetornoId) for (const l of cron) if (l.id === input.substituirRetornoId) l.enabled = false;
+    const trocada = input.substituirRetornoId ? cron.find((l) => l.id === input.substituirRetornoId && l.enabled && !l.cancelled_at) : undefined;
+    if (trocada) {
+      const antes = comoRetorno(trocada);
+      Object.assign(trocada, { next_run_at: input.prometidoPara, last_error: null, payload: { ...trocada.payload, source: input.source, equipe: input.equipe } });
+      return { ok: true, retorno: comoRetorno(trocada), substituiu: antes };
+    }
     const linha: Linha = { id: `r${cron.length + 1}`, contact_id: ref.contactId, enabled: true, cancelled_at: null, cancel_reason: null, last_error: null, next_run_at: input.prometidoPara, payload: { source: input.source, equipe: input.equipe, conversation_id: input.equipe.conversation_id } };
     cron.push(linha);
     return { ok: true, retorno: comoRetorno(linha) };
@@ -172,6 +180,19 @@ describe("crm_agendar_retorno_da_equipe: quem pode pedir", () => {
     expect(((await agendar.handler(pedido(), ctx(banco({ atribuidaA: U.u5, modo: "all" })))) as any).etapa).toBe("previa");
     expect(((await agendar.handler(pedido(), ctx(banco({ atribuidaA: U.u3, modo: "own" })))) as any).etapa).toBe("previa");
     expect(((await agendar.handler(pedido(), ctx(banco({ atribuidaA: null, modo: "own" })))) as any).recusa).toBe("sem_alcance");
+  });
+
+  it("falha ao ler o alcance (empresa, pessoa ou conversa) não vira o modo padrão: recusa e nada muda", async () => {
+    pessoa.mockResolvedValue({ user_id: U.u3, nome: "Maria Souza" });
+    for (const falhaEm of ["organizations", "user_organizations", "conversations"]) {
+      const db = banco({ atribuidaA: null, falhaEm });
+      expect(((await agendar.handler(pedido(), ctx(db))) as any).recusa, falhaEm).toBe("alcance_indisponivel");
+      expect(((await cancelar.handler({ conversation_id: CONV }, ctx(db))) as any).recusa, falhaEm).toBe("alcance_indisponivel");
+    }
+    // Lida com sucesso e vazia: o modo padrão vale (a conversa sem dono é vista pela atendente).
+    expect(((await agendar.handler(pedido(), ctx(banco({ atribuidaA: null, modo: null })))) as any).etapa).toBe("previa");
+    expect(agenda).not.toHaveBeenCalled();
+    expect(cancela).not.toHaveBeenCalled();
   });
 
   it("perfil de leitura (viewer) não agenda", async () => {
@@ -247,9 +268,33 @@ describe("crm_agendar_retorno_da_equipe: o pedido", () => {
     await agendarConfirmado(db);
     const antigo = cron[0]!.payload.equipe.pedido_id;
     const { ok } = await agendarConfirmado(db, { se_aceitar_passar_para: "Ana Paula", substituir: true });
-    expect(ok).toMatchObject({ etapa: "agendado", retorno_id: "r2" });
+    expect(ok).toMatchObject({ etapa: "agendado", retorno_id: "r1" });
     const [, , input] = agenda.mock.calls[1]!;
-    expect(input).toMatchObject({ substituirRetornoId: "r1", equipe: { substitui_pedido_id: antigo, transferir_para_nome: "Ana Paula" } });
+    expect(input).toMatchObject({ substituirRetornoId: "r1", equipe: { substitui_pedido_id: antigo, substituidos: [antigo], transferir_para_nome: "Ana Paula" } });
+  });
+
+  it("confirmação antiga depois da troca (e do cancelamento da troca): o pedido trocado não renasce", async () => {
+    const db = banco();
+    const { previa } = await agendarConfirmado(db);
+    await agendarConfirmado(db, { se_aceitar_passar_para: "Ana Paula", substituir: true });
+    // A troca ainda viva: a confirmação antiga não diz "agendado" por ela.
+    const durante: any = await agendar.handler(pedido({ confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }), ctx(db));
+    expect(durante.recusa).toBe("pedido_encerrado");
+    expect(((await cancelar.handler({ conversation_id: CONV }, ctx(db))) as any).etapa).toBe("cancelado");
+    const depois: any = await agendar.handler(pedido({ confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }), ctx(db));
+    expect(depois.recusa).toBe("pedido_encerrado");
+    expect(agenda).toHaveBeenCalledTimes(2);
+  });
+
+  it("confirmação repetida só diz 'já agendado' com o pedido inteiro igual, na conversa informada", async () => {
+    const db = banco();
+    const { previa } = await agendarConfirmado(db);
+    const repetir = (x: Record<string, unknown>) => agendar.handler(pedido({ confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao, ...x }), ctx(db)) as Promise<any>;
+    expect((await repetir({ conversation_id: CONV_B })).recusa).toBe("retorno_noutra_conversa");
+    expect((await repetir({ se_aceitar_passar_para: "Ana Paula" })).recusa).toBe("ja_existe_retorno");
+    expect((await repetir({ o_que_perguntar: "outro assunto" })).recusa).toBe("ja_existe_retorno");
+    expect(await repetir({})).toMatchObject({ etapa: "agendado", ja_estava_agendado: true, retorno_id: "r1" });
+    expect(agenda).toHaveBeenCalledTimes(1);
   });
 
   it("duas conversas do mesmo contato: o retorno de uma não é trocado nem confirmado pela outra", async () => {
@@ -335,9 +380,20 @@ describe("crm_cancelar_retorno_da_equipe", () => {
     const db = banco();
     await agendarConfirmado(db);
     cron[0]!.enabled = false;
-    jobs = [{ id: "job-1", status: "running", pedido_id: cron[0]!.payload.equipe.pedido_id }];
+    jobs = [{ id: "job-1", status: "running", attempts: 1, pedido_id: cron[0]!.payload.equipe.pedido_id }];
     const r: any = await cancelar.handler({ conversation_id: CONV }, ctx(db));
     expect(r.etapa).toBe("cancelado_sem_confirmacao_do_envio");
+  });
+
+  it("tentativa que falhou e voltou à fila (pending com tentativa): não afirma que nada saiu; na fila sem tentativa, nada saiu", async () => {
+    const db = banco();
+    await agendarConfirmado(db);
+    cron[0]!.enabled = false;
+    const pid = cron[0]!.payload.equipe.pedido_id;
+    jobs = [{ id: "job-1", status: "pending", attempts: 1, pedido_id: pid }];
+    expect(((await cancelar.handler({ conversation_id: CONV }, ctx(db))) as any).etapa).toBe("cancelado_sem_confirmacao_do_envio");
+    jobs = [{ id: "job-1", status: "pending", attempts: 0, pedido_id: pid }];
+    expect(await cancelar.handler({ conversation_id: CONV }, ctx(db))).toMatchObject({ etapa: "cancelado", nenhum_envio_realizado: true });
   });
 
   it("disparo que terminou registrado como não enviado: cancelado, nenhum envio", async () => {

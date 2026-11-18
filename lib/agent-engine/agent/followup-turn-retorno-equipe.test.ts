@@ -235,7 +235,7 @@ describe("(C01) disparo do retorno pedido pela equipe", () => {
     expect(h.marca).not.toHaveBeenCalled();
   });
 
-  it("compra ainda sem resposta: reagenda o mesmo pedido, sem o agente fixado nem as tentativas, e registra o adiamento", async () => {
+  it("compra ainda sem resposta: reagenda o mesmo pedido COM o agente fixado, sem as tentativas, e registra o adiamento", async () => {
     h.conferir.mockResolvedValue({ tipo: "adiar", ate: new Date(+now + 5 * 60_000), motivo: "compra_sem_resposta" });
     const s = setup();
     await s.run();
@@ -243,11 +243,28 @@ describe("(C01) disparo do retorno pedido pela equipe", () => {
     expect(novo).toBeDefined();
     const payload = JSON.stringify(novo![1]);
     expect(payload).toContain(pedidoId);
-    expect(payload).not.toContain("equipe_agente_id");
+    expect(payload).toContain(`"equipe_agente_id":"${agente}"`);
     expect(payload).not.toContain("c01_send_attempts");
     expect(h.agent).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
     naoEnviou("adiado:compra_sem_resposta");
+  });
+
+  it("nova tentativa ou retomada com o agente fixado: o roteador escolhendo outro agente não escreve; o mesmo segue", async () => {
+    h.conferir.mockResolvedValue({ tipo: "enviar", pedido: pedido("agente") });
+    const outro = setup();
+    (outro.job.payload as Record<string, unknown>).equipe_agente_id = id(51);
+    await outro.run();
+    naoEnviou("agente_mudou");
+    expect(h.agent).not.toHaveBeenCalled();
+    expect(outro.query.mock.calls.some(([sql]) => String(sql).includes("c01:retorno-equipe:fixar-agente"))).toBe(false);
+    vi.clearAllMocks();
+    h.recibos = [null, RECIBO];
+    h.conferir.mockResolvedValue({ tipo: "enviar", pedido: pedido("agente") });
+    const mesmo = setup();
+    (mesmo.job.payload as Record<string, unknown>).equipe_agente_id = agente;
+    await mesmo.run();
+    expect(h.agent).toHaveBeenCalledTimes(1);
   });
 
   it("trava do contato ocupada ao concluir: falha para a fila tentar de novo (o recibo evita reenvio)", async () => {

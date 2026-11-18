@@ -122,13 +122,20 @@ async function pessoaComAlcance(ctx: McpContext, conversationId: string): Promis
   const pessoa = await pessoaDaChave(ctx.supabase, ctx.organizationId, ctx.apiTokenId);
   if (!pessoa)
     return { recusa: "chave_sem_pessoa", mensagem: "Esta chave não está ligada a uma pessoa ativa da equipe. Peça ao administrador." };
-  const [{ data: membro }, { data: cv }, { data: org }] = await Promise.all([
+  const [lidoMembro, lidaConversa, lidaOrg] = await Promise.all([
     ctx.supabase.from("user_organizations").select("role").eq("organization_id", ctx.organizationId)
       .eq("user_id", pessoa.user_id).is("revoked_at", null).maybeSingle(),
     ctx.supabase.from("conversations").select("assigned_to_user_id").eq("organization_id", ctx.organizationId)
       .eq("id", conversationId).maybeSingle(),
     ctx.supabase.from("organizations").select("visibility_mode:settings->>visibility_mode").eq("id", ctx.organizationId).maybeSingle(),
   ]);
+  // Leitura que falhou não vira a regra padrão: sem saber o alcance, nada é devolvido nem gravado. O modo
+  // padrão vale só quando a empresa foi lida e a configuração está mesmo vazia.
+  if (lidoMembro.error || lidaConversa.error || lidaOrg.error || !lidaOrg.data)
+    return { recusa: "alcance_indisponivel", mensagem: "Não consegui conferir agora o seu acesso a esta conversa. Nada mudou; tente de novo em instantes." };
+  const { data: membro } = lidoMembro;
+  const { data: cv } = lidaConversa;
+  const { data: org } = lidaOrg;
   const papel = String((membro as { role?: unknown } | null)?.role ?? "");
   const atribuida = ((cv as { assigned_to_user_id?: string | null } | null)?.assigned_to_user_id) ?? null;
   const modo = ((org as { visibility_mode?: string | null } | null)?.visibility_mode) ?? null;
@@ -147,11 +154,15 @@ function pedidoIdDe(ctx: McpContext, codigo: string): string {
 
 type LinhaDoPedido = { id: string; enabled: boolean; cancelled_at: string | null; cancel_reason: string | null; last_error: string | null; next_run_at: string; payload: Record<string, unknown> | null };
 async function linhasDoPedido(ctx: McpContext, contactId: string, filtro: { pedidoId: string } | { conversationId: string }): Promise<LinhaDoPedido[]> {
-  const [campo, valor] = "pedidoId" in filtro ? ["pedido_id", filtro.pedidoId] : ["conversation_id", filtro.conversationId];
+  // Pelo pedido, também a linha que o trocou: a troca reescreve a mesma linha e guarda o pedido em `substituidos`.
+  const [onde, valor] =
+    "pedidoId" in filtro
+      ? [`(payload->'equipe'->>'pedido_id' = $3 or coalesce(payload->'equipe'->'substituidos', '[]'::jsonb) @> jsonb_build_array($3::text))`, filtro.pedidoId]
+      : [`payload->'equipe'->>'conversation_id' = $3`, filtro.conversationId];
   const { rows } = await getRequestPool().query<LinhaDoPedido>(
     `/* c01:retorno-equipe:linhas */ select id, enabled, cancelled_at, cancel_reason, last_error, next_run_at, payload from cron_jobs
       where organization_id = $1 and contact_id = $2 and kind = 'at' and job_kind = 'followup_turn'
-        and payload->>'source' = $4 and payload->'equipe'->>'${campo}' = $3
+        and payload->>'source' = $4 and ${onde}
       order by created_at desc limit 20`,
     [ctx.organizationId, contactId, valor, ORIGEM_EQUIPE],
   );
@@ -210,14 +221,13 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
     if (!Number.isFinite(+prometido)) return nada("instante_invalido", RECUSA_DO_AGENDADOR.instante_invalido!);
     const recebido = input.codigo_de_confirmacao?.toUpperCase() ?? "";
 
-    // Confirmação repetida ou atrasada: o mesmo código é o mesmo pedido. Vivo, já está agendado;
-    // cancelado, substituído ou disparado, não renasce.
+    // Confirmação repetida ou atrasada: o mesmo código é o mesmo pedido. Cancelado, trocado ou disparado,
+    // não renasce. Ainda vivo, segue o caminho comum, que só diz "já agendado" com o pedido inteiro igual
+    // (pessoa, conversa, modelo, texto, destino e hora) na conversa informada.
     if (input.confirmar && /^[A-F0-9]{16}$/.test(recebido)) {
-      const linhas = await linhasDoPedido(ctx, conversa.contactId, { pedidoId: pedidoIdDe(ctx, recebido) });
-      const vivaDoPedido = linhas.find(viva);
-      if (vivaDoPedido)
-        return { etapa: "agendado", ja_estava_agendado: true, retorno_id: vivaDoPedido.id, contato: { nome: conversa.nome, telefone: conversa.telefone }, quando_em_brasilia: emBrasilia(vivaDoPedido.next_run_at) };
-      if (linhas.length > 0)
+      const pedidoId = pedidoIdDe(ctx, recebido);
+      const linhas = await linhasDoPedido(ctx, conversa.contactId, { pedidoId });
+      if (linhas.length > 0 && !linhas.some((l) => viva(l) && pedidoDa(l)?.pedido_id === pedidoId))
         return nada("pedido_encerrado", "Este pedido já foi cancelado, trocado ou disparado. Para marcar de novo, prepare um pedido novo. Nada foi agendado.");
     }
 
@@ -281,6 +291,7 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
       conversation_id: input.conversation_id,
       pedido_por_user_id: quem.user_id,
       substitui_pedido_id: doExistente?.pedido_id ?? null,
+      ...(doExistente ? { substituidos: [...(doExistente.substituidos ?? []), doExistente.pedido_id].slice(-50) } : {}),
       pedido_por_nome: quem.nome,
       o_que_perguntar: input.o_que_perguntar,
       transferir_para_user_id: alvo?.user_id ?? null,
@@ -351,7 +362,7 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
       throw err;
     }
     if (!r.ok) return nada(r.codigo, `${RECUSA_DO_AGENDADOR[r.codigo] ?? "O retorno não foi agendado."} Nada foi agendado.`);
-    const relido = (await linhasDoPedido(ctx, conversa.contactId, { pedidoId: pedido.pedido_id })).find(viva);
+    const relido = (await linhasDoPedido(ctx, conversa.contactId, { pedidoId: pedido.pedido_id })).find((l) => viva(l) && pedidoDa(l)?.pedido_id === pedido.pedido_id);
     if (!relido || relido.id !== r.retorno.id)
       return nada("nao_confirmado", "Não consegui confirmar o retorno depois de gravar. Confira a conversa antes de dizer que ficou agendado.");
     return {
@@ -408,20 +419,20 @@ export const crmCancelarRetornoDaEquipe: McpToolDefinition<typeof cancelarShape>
         );
       }
       await tirarMarcaDoRetorno(trava.db, { organizationId: ctx.organizationId, conversationId: input.conversation_id }, pedido.pedido_id);
-      const { rows: jobs } = await trava.db.query<{ id: string; status: string }>(
-        `/* c01:retorno-equipe:job-do-pedido */ select id, status from job_queue
+      const { rows: jobs } = await trava.db.query<{ id: string; status: string; attempts: number }>(
+        `/* c01:retorno-equipe:job-do-pedido */ select id, status, attempts from job_queue
           where organization_id = $1 and contact_id = $2 and payload->'equipe'->>'pedido_id' = $3 order by created_at desc limit 5`,
         [ctx.organizationId, conversa.contactId, pedido.pedido_id],
       );
       let enviadoEm: string | null = null;
       for (const j of jobs) enviadoEm ??= await reciboDoEnvio(trava.db, { organizationId: ctx.organizationId, conversationId: input.conversation_id }, j.id);
-      // Sem recibo, "nenhum envio" só quando é certo: cancelou antes do disparo, o disparo nem começou
-      // (a marca de cancelado o barra) ou terminou registrado como não enviado.
+      // Sem recibo, "nenhum envio" só quando é certo: cancelou antes do disparo, o disparo está na fila e
+      // nunca foi pego (a marca de cancelado o barra) ou terminou registrado como não enviado. A fila
+      // devolve a "pending" a tentativa que falhou, com o envio incerto: essa não conta como "nem começou".
       const doPedido = linhas.filter((l) => pedidoDa(l)?.pedido_id === pedido.pedido_id);
-      const naoSaiu =
-        cancelouAntes ||
-        jobs.every((j) => j.status === "pending") ||
-        (!jobs.some((j) => j.status === "running") && doPedido.every((l) => l.last_error?.startsWith("nao_enviado:")));
+      const nuncaPego = jobs.length > 0 && jobs.every((j) => j.status === "pending" && Number(j.attempts) === 0);
+      const emCurso = jobs.some((j) => j.status === "running" || (j.status === "pending" && Number(j.attempts) > 0));
+      const naoSaiu = cancelouAntes || nuncaPego || (!emCurso && doPedido.every((l) => l.last_error?.startsWith("nao_enviado:")));
       return { etapa: "ok" as const, enviadoEm, naoSaiu, quando: ultima.next_run_at };
     });
     if (feito.ocupado)

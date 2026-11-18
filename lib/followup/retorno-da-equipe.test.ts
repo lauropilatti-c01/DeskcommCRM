@@ -16,7 +16,7 @@ import {
   type MensagemDoRetorno,
   type PedidoDaEquipe,
 } from "./retorno-da-equipe";
-import { situacaoDoRetorno } from "./retorno";
+import { situacaoDoRetorno, statusDaPromessaNaFila } from "./retorno";
 
 const H = 3_600_000;
 // 18/11/2026 10:00 em Brasília (13:00 UTC).
@@ -112,6 +112,10 @@ describe("retorno pedido pela equipe — regras puras", () => {
     expect(respondeu("talvez depois")).toBe("duvida");
     // "Sim" a outra pergunta que cita a pessoa não é aceite.
     expect(decisaoDaResposta(marca(), [saiu("A Priscila já te enviou o cronograma?", 0), lead("Sim", 1)])).toBe("sem_oferta");
+    // A pergunta fixa com outra saída na mesma mensagem não é escolha única: o "sim" curto não decide.
+    for (const oferta of [`${PERGUNTA} Ou prefere continuar comigo?`, `${PERGUNTA} Ou prefere continuar comigo`, `Prefere continuar comigo? ${PERGUNTA}`])
+      expect(decisaoDaResposta(marca(), [saiu(oferta, 0), lead("Sim", 1)]), oferta).toBe("sem_oferta");
+    expect(decisaoDaResposta(marca(), [saiu(`Entendi. ${PERGUNTA} 😊`, 0), lead("Sim", 1)])).toBe("aceite");
     // A pergunta certa que não saiu (sem recibo do WhatsApp) não vale.
     expect(decisaoDaResposta(marca(), [saiu(PERGUNTA, 0, false), lead("sim", 1)])).toBe("sem_oferta");
     // Resposta anterior ao retorno não conta; sem resposta pendente, nada a decidir.
@@ -150,6 +154,18 @@ describe("retorno pedido pela equipe — regras puras", () => {
     expect(situacaoDoRetorno({ enabled: false, cancelled_at: null, last_error: "nao_enviado:comprou" })).toBe("nao_disparado");
     expect(situacaoDoRetorno({ enabled: false, cancelled_at: null, last_error: null })).toBe("disparado");
   });
+
+  it("pedido da equipe enfileirado (o agendador desliga a linha antes do envio): sem desfecho, nunca 'concluída'", () => {
+    const daEquipe = { source: "equipe", equipe: pedido() };
+    const linhaDaFila = (last_error: string | null, payload: unknown = daEquipe) => ({ enabled: false, cancelled_at: null, last_error, payload });
+    expect(situacaoDoRetorno(linhaDaFila(null))).toBe("sem_desfecho");
+    expect(statusDaPromessaNaFila(linhaDaFila(null))).toBe("sem confirmação");
+    expect(statusDaPromessaNaFila(linhaDaFila("enviado:2026-11-18T13:00:07.000Z"))).toBe("concluída");
+    expect(statusDaPromessaNaFila(linhaDaFila("nao_enviado:comprou"))).toBe("não disparada");
+    // Retorno legado (da Marina): continua como era.
+    expect(statusDaPromessaNaFila(linhaDaFila(null, { reason: "x", promise: "y" }))).toBe("concluída");
+    expect(statusDaPromessaNaFila(linhaDaFila(null, null))).toBe("concluída");
+  });
 });
 
 describe("retorno pedido pela equipe — conferência no envio", () => {
@@ -165,6 +181,7 @@ describe("retorno pedido pela equipe — conferência no envio", () => {
     ["conversa fechada", linha({ status: "closed" }), AGORA, "pessoa_no_comando"],
     ["bloqueado", linha({ is_blocked: true }), AGORA, "contato_restrito"],
     ["pediu para parar", linha({ ai_opt_out: true }), AGORA, "contato_restrito"],
+    ["marcado como pessoal depois da prévia", linha({ is_personal: true }), AGORA, "contato_restrito"],
     ["lead respondeu depois do pedido", linha({ last_inbound_at: new Date(+AGORA - H).toISOString() }), AGORA, "lead_respondeu_antes"],
     ["janela de 24 h fechou, sem modelo", linha({ last_inbound_at: new Date(+AGORA - 25 * H).toISOString() }), AGORA, "janela_fechada_sem_modelo"],
     ["negócio ganho", linha({ lead_status: "won" }), AGORA, "comprou"],
@@ -221,12 +238,15 @@ describe("retorno pedido pela equipe — conferência no envio", () => {
 });
 
 describe("retorno pedido pela equipe — a passagem só acontece com o recibo do aviso e a mesma marca", () => {
-  function cliente(o: { avisos?: string[]; revalida?: number }) {
+  // A conversa relida dentro da transação: pergunta, "sim" e o aviso deste turno (depois de `desde`, não conta).
+  const conversaAceita = [saiu(PERGUNTA, 0), lead("sim", 1), saiu(avisoDaPassagem("Priscila Lopes"), 125)];
+  function cliente(o: { avisos?: string[]; revalida?: number; mensagens?: MensagemDoRetorno[] }) {
     const sqls: string[] = [];
     const query = vi.fn(async (sql: string) => {
       sqls.push(sql.replace(/\s+/g, " ").trim());
       if (sql.includes("c01:retorno-equipe:aviso")) return { rows: (o.avisos ?? []).map((body) => ({ body })), rowCount: o.avisos?.length ?? 0 };
       if (sql.includes("c01:retorno-equipe:revalidar")) return { rows: [], rowCount: o.revalida ?? 1 };
+      if (sql.includes("c01:retorno-equipe:respostas")) return { rows: o.mensagens ?? conversaAceita };
       return { rows: [], rowCount: 1 };
     });
     const release = vi.fn();
@@ -238,7 +258,7 @@ describe("retorno pedido pela equipe — a passagem só acontece com o recibo do
   it("aviso entregue e tudo valendo: atribui à pessoa e consome a marca, numa transação", async () => {
     const c = cliente({ avisos: [`Que ótimo! ${avisoDaPassagem("Priscila Lopes")}`] });
     expect(await concluir(c)).toBe("atribuida");
-    const ordem = ["begin", "revalidar", "fn_conversation_assign", "tirar-marca", "commit"].map((x) => c.sqls.findIndex((q) => q.includes(x)));
+    const ordem = ["begin", "revalidar", "respostas", "fn_conversation_assign", "tirar-marca", "commit"].map((x) => c.sqls.findIndex((q) => q.includes(x)));
     expect(ordem.every((i, k) => i >= 0 && (k === 0 || i > ordem[k - 1]!))).toBe(true);
     expect(c.release).toHaveBeenCalledTimes(1);
   });
@@ -249,6 +269,17 @@ describe("retorno pedido pela equipe — a passagem só acontece com o recibo do
       expect(await concluir(c)).toBe("sem_aviso");
       expect(c.sqls.some((q) => q.includes("fn_conversation_assign"))).toBe(false);
     }
+  });
+
+  it("retratação chegada depois da primeira decisão: relida sob a trava, desfaz e não atribui", async () => {
+    for (const depois of ["não, espera", "Quanto custa?"]) {
+      const c = cliente({ avisos: [avisoDaPassagem("Priscila Lopes")], mensagens: [...conversaAceita, lead(depois, 126)] });
+      expect(await concluir(c), depois).toBe("mudou");
+      expect(c.sqls.some((q) => q.includes("fn_conversation_assign"))).toBe(false);
+      expect(c.sqls.at(-1)).toBe("rollback");
+    }
+    // Um "obrigado" depois do aviso não desfaz o aceite.
+    expect(await concluir(cliente({ avisos: [avisoDaPassagem("Priscila Lopes")], mensagens: [...conversaAceita, lead("obrigado", 126)] }))).toBe("atribuida");
   });
 
   it("cancelado ou mudado no meio (a marca sumiu, alguém assumiu): desfaz e não atribui", async () => {

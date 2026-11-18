@@ -717,11 +717,15 @@ async function runRetornoDaEquipe(
     await registrarNaoEnviado(pool, escopo, equipe, motivo);
     log.info('retorno da equipe não enviado', { motivo });
   };
+  // O agente fixado no primeiro disparo deste pedido: nova tentativa da fila e retomada só saem por ele.
+  const fixado = (job.payload as Record<string, unknown> | null)?.equipe_agente_id;
+  let agenteDoPedido = typeof fixado === 'string' ? fixado : null;
   const adiar = async (ate: Date, motivo: string) => {
-    // O disparo de agora termina "não enviado (adiado)"; a nova tentativa nasce viva, com o mesmo pedido.
+    // O disparo de agora termina "não enviado (adiado)"; a nova tentativa nasce viva, com o mesmo pedido e o mesmo agente.
     await registrarNaoEnviado(pool, escopo, equipe, `adiado:${motivo}`);
     const { equipe_agente_id: _agente, c01_send_attempts: _tentativas, ...resto } = job.payload as Record<string, unknown>;
-    await rescheduleReentry(pool, { tenantId, leadId, jobId: job.id, at: ate, payload: resto });
+    const payload = agenteDoPedido ? { ...resto, equipe_agente_id: agenteDoPedido } : resto;
+    await rescheduleReentry(pool, { tenantId, leadId, jobId: job.id, at: ate, payload });
     log.info('retorno da equipe adiado', { motivo, next_run_at: ate.toISOString() });
   };
   // Repetição do mesmo job depois de um envio com recibo: não envia de novo, só conclui.
@@ -737,6 +741,9 @@ async function runRetornoDaEquipe(
     );
     const agente = routed.config;
     if (!agente || agente.pausedAt || agente.operationMode === 'assisted') return naoEnviado('marina_pausada');
+    // O roteador escolhe de novo a cada tentativa: outro agente que não o fixado não escreve por este pedido.
+    if (agenteDoPedido && agente.agentId !== agenteDoPedido) return naoEnviado('agente_mudou');
+    agenteDoPedido = agente.agentId;
     await pool.query(
       `/* c01:retorno-equipe:fixar-agente */ update job_queue set payload = payload || jsonb_build_object('equipe_agente_id', $3::text)
         where organization_id = $1 and id = $2`,

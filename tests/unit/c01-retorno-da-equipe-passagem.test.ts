@@ -98,6 +98,8 @@ describe('(C01, -c01.34) resposta do cliente à pergunta de passagem, no turno a
     expect(String(fim)).toMatch(/config LLM/);
     expect(c.casos()).toHaveLength(1);
     expect(c.casos()[0]).toEqual(expect.arrayContaining([ORG, CONVERSA, 'agente-1', 'Cliente aceitou falar com Priscila Lopes']));
+    // A pessoa combinada já vai como a da vez: o distribuidor de casos avisa e dá o negócio a ela.
+    expect(JSON.parse(String(c.casos()[0]![6])).c01_atendente).toEqual({ user_id: PRISCILA, em: AGORA.toISOString() });
     expect(c.marcaTirada()).toEqual([]);
   });
 
@@ -112,6 +114,7 @@ describe('(C01, -c01.34) resposta do cliente à pergunta de passagem, no turno a
     ['pergunta do cliente', PERGUNTA, 'Quanto custa?', true],
     ['sim condicionado', PERGUNTA, 'Pode ser sem a Priscila', true],
     ['sim a OUTRA pergunta que cita a pessoa', 'A Priscila já te enviou o cronograma?', 'Sim', true],
+    ['sim à pergunta com duas saídas', `${PERGUNTA} Ou prefere continuar comigo?`, 'Sim', true],
     ['a pergunta certa que não saiu', PERGUNTA, 'sim', false],
   ])('%s: nada acontece (nem caso, nem fim do combinado)', async (_n, pergunta, resposta, saiu) => {
     const c = cenario(pergunta, resposta, saiu);

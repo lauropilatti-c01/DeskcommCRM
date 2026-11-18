@@ -39,7 +39,7 @@ import type { JanelaDeRetorno } from "./janela";
  * o scheduler desligou o disparo porque a empresa estava parada (`last_error =
  * 'org_nao_operante'`) — o retorno NÃO saiu, e quem lê não pode dizer que saiu.
  */
-export type SituacaoDoRetorno = "agendado" | "disparado" | "nao_disparado" | "cancelado";
+export type SituacaoDoRetorno = "agendado" | "disparado" | "nao_disparado" | "sem_desfecho" | "cancelado";
 
 /** O payload que viaja no `cron_jobs` e chega ao turno futuro do agente. */
 export interface PayloadDoRetorno {
@@ -340,11 +340,17 @@ export function situacaoDoRetorno(row: {
   enabled: boolean;
   cancelled_at: string | null;
   last_error?: string | null;
+  payload?: unknown;
 }): SituacaoDoRetorno {
   if (row.cancelled_at !== null) return "cancelado";
   if (row.enabled) return "agendado";
   // (C01) `nao_enviado:` = retorno pedido pela equipe que a conferência do envio barrou (`retorno-da-equipe.ts`).
-  return row.last_error === "org_nao_operante" || row.last_error?.startsWith("nao_enviado:") ? "nao_disparado" : "disparado";
+  if (row.last_error === "org_nao_operante" || row.last_error?.startsWith("nao_enviado:")) return "nao_disparado";
+  // (C01) Pedido da equipe só "disparou" com o recibo (`enviado:`): enfileirado, em tentativa ou depois de
+  // uma tentativa incerta, fica sem desfecho. O agendador desliga a linha ao enfileirar, antes do envio.
+  const daEquipe = typeof (row.payload as { equipe?: unknown } | null | undefined)?.equipe === "object";
+  if (daEquipe && !row.last_error?.startsWith("enviado:")) return "sem_desfecho";
+  return "disparado";
 }
 
 /**
@@ -356,9 +362,11 @@ export function statusDaPromessaNaFila(row: {
   enabled: boolean;
   cancelled_at: string | null;
   last_error: string | null;
-}): "agendada" | "concluída" | "cancelada" | "não disparada" {
+  payload?: unknown;
+}): "agendada" | "concluída" | "cancelada" | "não disparada" | "sem confirmação" {
   const situacao = situacaoDoRetorno(row);
   if (situacao === "cancelado") return "cancelada";
   if (situacao === "agendado") return "agendada";
+  if (situacao === "sem_desfecho") return "sem confirmação";
   return situacao === "nao_disparado" ? "não disparada" : "concluída";
 }

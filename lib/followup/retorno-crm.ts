@@ -68,6 +68,7 @@ function paraRetorno(row: LinhaDeCron): RetornoAgendado {
       enabled: row.enabled,
       cancelled_at: row.cancelled_at,
       last_error: row.last_error,
+      payload: row.payload,
     }),
     motivo: texto(payload.reason) ?? "Retorno agendado",
     promessa: texto(payload.promise),

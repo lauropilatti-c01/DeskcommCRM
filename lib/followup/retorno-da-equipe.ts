@@ -39,6 +39,8 @@ export const pedidoDaEquipeSchema = z
     pedido_por_user_id: z.string().uuid(),
     /** O pedido que este substitui, conferido sob a trava do contato antes de gravar (null: não substitui nada). */
     substitui_pedido_id: z.string().uuid().nullable(),
+    /** Todos os pedidos trocados por este: a troca reescreve a MESMA linha, e a confirmação antiga de um deles não renasce. */
+    substituidos: z.array(z.string().uuid()).max(50).optional(),
     pedido_por_nome: z.string().max(120).nullable(),
     o_que_perguntar: z.string().min(1).max(600),
     transferir_para_user_id: z.string().uuid().nullable(),
@@ -124,7 +126,7 @@ export const conteudoDoModelo = (previa: unknown): string => canonico(previa);
 
 /** O pedido inteiro (conversa, hora, assunto, quem pediu, para quem passa, modelo e texto), menos a identidade. */
 export function mesmoPedido(a: PedidoDaEquipe, b: PedidoDaEquipe): boolean {
-  const sem = ({ pedido_id: _i, agendado_em: _a, substitui_pedido_id: _s, ...resto }: PedidoDaEquipe) => canonico(resto);
+  const sem = ({ pedido_id: _i, agendado_em: _a, substitui_pedido_id: _s, substituidos: _h, ...resto }: PedidoDaEquipe) => canonico(resto);
   return sem(a) === sem(b);
 }
 
@@ -168,6 +170,9 @@ export function avisoDaPassagem(nome: string): string {
   return `Combinado! ${primeiroNome(nome)}, da nossa equipe, vai continuar a conversa com você por aqui.`;
 }
 const contemFrase = (texto: string, frase: string) => ` ${normalizar(texto)} `.includes(` ${normalizar(frase)} `);
+/** A pergunta fixa é a única escolha da mensagem: um só "?" e ela no fim ("…? Ou prefere continuar comigo?" não vale). */
+const ofertaUnica = (texto: string, nome: string) =>
+  (texto.match(/\?/g) ?? []).length === 1 && ` ${normalizar(texto)} `.endsWith(` ${normalizar(perguntaDaPassagem(nome))} `);
 
 export interface MensagemDoRetorno {
   direction: "inbound" | "outbound";
@@ -180,11 +185,14 @@ export interface MensagemDoRetorno {
 /**
  * O que as mensagens do lead, AINDA SEM RESPOSTA e posteriores ao retorno, dizem sobre a passagem. Só
  * valem se a última mensagem enviada antes delas foi a pergunta fixa de passagem, com recibo de envio.
+ * `saidasAntesDe`: na releitura da atribuição, as saídas deste turno (o aviso) não contam, e a resposta
+ * inteira do cliente, inclusive a que chegou depois da primeira decisão, é decidida de novo.
  */
-export function decisaoDaResposta(marca: MarcaDoRetorno, mensagens: readonly MensagemDoRetorno[]): EstadoDaResposta {
+export function decisaoDaResposta(marca: MarcaDoRetorno, mensagens: readonly MensagemDoRetorno[], saidasAntesDe?: string): EstadoDaResposta {
   if (!marca.transferir_para_user_id || !marca.transferir_para_nome) return "sem_oferta";
   const desde = Date.parse(marca.enviado_em);
-  const depois = mensagens.filter((m) => Date.parse(m.sent_at) >= desde);
+  const corte = saidasAntesDe ? Date.parse(saidasAntesDe) : Infinity;
+  const depois = mensagens.filter((m) => Date.parse(m.sent_at) >= desde && (m.direction === "inbound" || Date.parse(m.sent_at) < corte));
   let i = depois.length;
   const pendentes: string[] = [];
   while (i > 0 && depois[i - 1]!.direction === "inbound") {
@@ -192,8 +200,7 @@ export function decisaoDaResposta(marca: MarcaDoRetorno, mensagens: readonly Men
     if (depois[i]!.body.trim() !== "") pendentes.unshift(depois[i]!.body);
   }
   const oferta = i > 0 ? depois[i - 1]! : null;
-  if (!pendentes.length || !oferta?.enviada || !contemFrase(oferta.body, perguntaDaPassagem(marca.transferir_para_nome)))
-    return "sem_oferta";
+  if (!pendentes.length || !oferta?.enviada || !ofertaUnica(oferta.body, marca.transferir_para_nome)) return "sem_oferta";
   return classificarResposta(pendentes, marca.transferir_para_nome);
 }
 
@@ -202,6 +209,7 @@ export async function lerRespostaAoRetorno(
   db: Queryable,
   scope: { organizationId: string; conversationId: string },
   marca: MarcaDoRetorno,
+  saidasAntesDe?: string,
 ): Promise<EstadoDaResposta> {
   const rows = (
     await db.query(
@@ -216,6 +224,7 @@ export async function lerRespostaAoRetorno(
   return decisaoDaResposta(
     marca,
     rows.map((r) => ({ ...r, sent_at: new Date(r.sent_at).toISOString() })),
+    saidasAntesDe,
   );
 }
 
@@ -261,7 +270,7 @@ export async function conferirRetornoDaEquipeNoEnvio(
     await db.query(
       `/* c01:retorno-equipe:estado */ select cv.status, cv.assignee_kind, cv.assigned_to_user_id,
          (cv.bot_silenced_until is not null and cv.bot_silenced_until > $4::timestamptz) as silenciada,
-         cv.last_inbound_at, cv.channel_session_id, c.phone_number, c.is_blocked, c.ai_opt_out, c.force_human, c.is_anonymized,
+         cv.last_inbound_at, cv.channel_session_id, c.phone_number, c.is_blocked, c.ai_opt_out, c.force_human, c.is_anonymized, c.is_personal,
          c.is_merged_into, l.id as lead_id, l.status as lead_status, l.custom_fields->>'produto_chave' as produto_chave,
          exists (select 1 from ai_agents a where a.organization_id = cv.organization_id and a.id = $5::uuid
                    and a.archived_at is null and a.paused_at is null and a.operation_mode = 'automatic') as agente_ativo,
@@ -285,7 +294,8 @@ export async function conferirRetornoDaEquipeNoEnvio(
   if (row.pedido_cancelado !== false) return { tipo: "nao_enviar", motivo: "pedido_substituido" };
   // Agente fixado pausado, arquivado ou fora do automático segura o retorno (parar é parar tudo).
   if (row.agente_ativo !== true) return { tipo: "nao_enviar", motivo: "marina_pausada" };
-  if (row.is_blocked || row.ai_opt_out || row.is_anonymized || row.is_merged_into)
+  // Pessoal: o contato pode ter sido marcado depois da prévia; a criação confere, a saída confere de novo.
+  if (row.is_blocked || row.ai_opt_out || row.is_anonymized || row.is_merged_into || row.is_personal)
     return { tipo: "nao_enviar", motivo: "contato_restrito" };
   if (
     row.force_human ||
@@ -454,14 +464,16 @@ export async function concluirPassagemCombinada(
             and cv.assigned_to_user_id is null and cv.status in ('open', 'pending', 'ai_handling')
             and not coalesce(cv.bot_silenced_until > now(), false)
             and cv.metadata->$4->>'retorno_id' = $5
-            and not c.is_blocked and not c.ai_opt_out and not c.force_human
+            and not c.is_blocked and not c.ai_opt_out and not c.force_human and not c.is_personal
             and exists (select 1 from user_organizations u where u.organization_id = $1 and u.user_id = $6
                           and u.revoked_at is null and u.role in ('agent', 'manager', 'admin'))
           for update of cv`,
         [scope.organizationId, scope.conversationId, scope.contactId, MARCA_DO_RETORNO, marca.retorno_id, marca.transferir_para_user_id],
       )
     ).rowCount;
-    if (!ok) {
+    // Com a conversa travada, a resposta do cliente é relida inteira: uma retratação chegada depois da
+    // primeira decisão ("não, espera") desfaz o aceite e ninguém recebe a conversa.
+    if (!ok || (await lerRespostaAoRetorno(db, scope, marca, desde)) !== "aceite") {
       await db.query("rollback");
       return "mudou";
     }
