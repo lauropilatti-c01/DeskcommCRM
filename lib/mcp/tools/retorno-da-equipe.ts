@@ -6,6 +6,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
+import { msAteAJanelaAbrir } from "@/lib/agent-engine/agent/janela-de-atendimento";
 import { resolveConversationTurn } from "@/lib/agent-engine/agent/resolve-turn-agent";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
@@ -239,6 +240,9 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
     if (!conversa) return nada("conversa_indisponivel", "Não consegui conferir esta conversa (grupo, contato bloqueado ou pessoal). Nada foi agendado.");
     const prometido = new Date(input.quando);
     if (!Number.isFinite(+prometido)) return nada("instante_invalido", RECUSA_DO_AGENDADOR.instante_invalido!);
+    // A mesma faixa que o agendador confere: a prévia não mostra um horário que a confirmação vai recusar.
+    if (msAteAJanelaAbrir(JANELA_RETORNO_C01, prometido) !== null)
+      return nada("horario_nao_permitido", `${RECUSA_DO_AGENDADOR.horario_nao_permitido} Nada foi agendado.`);
     const recebido = input.codigo_de_confirmacao?.toUpperCase() ?? "";
 
     // Confirmação repetida ou atrasada: o mesmo código é o mesmo pedido. Cancelado, trocado ou disparado,
@@ -334,8 +338,10 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
         return nada("ja_existe_retorno", `Este contato já tem um retorno pedido pela equipe para ${emBrasilia(existente.quando)}. Para trocar, prepare de novo com substituir:true. Nada foi agendado.`);
     }
 
-    // A prévia assina o pedido inteiro e o pedido que ele substitui: qualquer mudança no meio invalida o código.
-    const estavel = [prometido.toISOString(), pedidoBase, existente?.id ?? null];
+    // A prévia assina o pedido inteiro, o pedido que ele substitui e o último pedido desta conversa: qualquer
+    // mudança no meio invalida o código, e remarcar o mesmo pedido depois de cancelado dá um código novo.
+    const ultimo = pedidoDa((await linhasDoPedido(ctx, conversa.contactId, { conversationId: input.conversation_id }))[0])?.pedido_id ?? null;
+    const estavel = [prometido.toISOString(), pedidoBase, existente?.id ?? null, ultimo];
     const janela = Math.floor(Date.now() / JANELA_MS);
     const codigo = (j: number) =>
       codigoDaPrevia({ organizationId: ctx.organizationId, apiTokenId: ctx.apiTokenId, wabaId: "-" }, { nome: "retorno", idioma: "-", categoria: "UTILITY" }, estavel, j, "c01:retorno-da-equipe:v2");
@@ -457,7 +463,9 @@ export const crmCancelarRetornoDaEquipe: McpToolDefinition<typeof cancelarShape>
       const doPedido = linhas.filter((l) => pedidoDa(l)?.pedido_id === pedido.pedido_id);
       const nuncaPego = jobs.length > 0 && jobs.every((j) => j.status === "pending" && Number(j.attempts) === 0);
       const emCurso = jobs.some((j) => j.status === "running" || (j.status === "pending" && Number(j.attempts) > 0));
-      const naoSaiu = cancelouAntes || nuncaPego || (!emCurso && doPedido.every((l) => l.last_error?.startsWith("nao_enviado:")));
+      // Já desmarcado antes do disparo (linha cancelada e nada na fila): cancelar de novo não diz que algo saiu.
+      const jaDesmarcado = jobs.length === 0 && doPedido.length > 0 && doPedido.every((l) => l.cancelled_at !== null);
+      const naoSaiu = cancelouAntes || nuncaPego || jaDesmarcado || (!emCurso && doPedido.every((l) => l.last_error?.startsWith("nao_enviado:")));
       return { etapa: "ok" as const, enviadoEm, naoSaiu, quando: ultima.next_run_at };
     });
     if (feito.ocupado)
