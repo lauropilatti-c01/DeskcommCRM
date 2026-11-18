@@ -46,6 +46,8 @@ export const pedidoDaEquipeSchema = z
     transferir_para_user_id: z.string().uuid().nullable(),
     transferir_para_nome: z.string().max(120).nullable(),
     modo: z.enum(["agente", "modelo"]),
+    /** A Marina que escreve: o agente que o roteador dá à conversa na prévia (sem mensagem do lead, só leitura). Só ele dispara. */
+    agente_id: z.string().uuid(),
     modelo: z
       .object({
         nome: z.string().min(1),
@@ -195,12 +197,17 @@ export function decisaoDaResposta(marca: MarcaDoRetorno, mensagens: readonly Men
   const depois = mensagens.filter((m) => Date.parse(m.sent_at) >= desde && (m.direction === "inbound" || Date.parse(m.sent_at) < corte));
   let i = depois.length;
   const pendentes: string[] = [];
+  let semTexto = false;
   while (i > 0 && depois[i - 1]!.direction === "inbound") {
     i -= 1;
     if (depois[i]!.body.trim() !== "") pendentes.unshift(depois[i]!.body);
+    else semTexto = true;
   }
   const oferta = i > 0 ? depois[i - 1]! : null;
-  if (!pendentes.length || !oferta?.enviada || !ofertaUnica(oferta.body, marca.transferir_para_nome)) return "sem_oferta";
+  if (!oferta?.enviada || !ofertaUnica(oferta.body, marca.transferir_para_nome)) return "sem_oferta";
+  // Entrada sem texto (áudio sem transcrição, imagem) pode ser a retratação: dúvida até ser lida ou a pergunta ser refeita.
+  if (semTexto) return "duvida";
+  if (!pendentes.length) return "sem_oferta";
   return classificarResposta(pendentes, marca.transferir_para_nome);
 }
 
@@ -264,6 +271,8 @@ export async function conferirRetornoDaEquipeNoEnvio(
   if (!parsed.success) return { tipo: "nao_enviar", motivo: "pedido_invalido" };
   const pedido = parsed.data;
   if (pedido.conversation_id !== scope.conversationId) return { tipo: "nao_enviar", motivo: "conversa_diferente" };
+  // Já no primeiro disparo: o agente roteado agora tem de ser a Marina autorizada na prévia.
+  if (agenteId !== pedido.agente_id) return { tipo: "nao_enviar", motivo: "agente_mudou" };
   const hora = horaDeBrasilia(agora);
   if (hora < 8 || hora >= 21) return { tipo: "nao_enviar", motivo: "fora_do_horario" };
   const row = (

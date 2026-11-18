@@ -717,9 +717,9 @@ async function runRetornoDaEquipe(
     await registrarNaoEnviado(pool, escopo, equipe, motivo);
     log.info('retorno da equipe não enviado', { motivo });
   };
-  // O agente fixado no primeiro disparo deste pedido: nova tentativa da fila e retomada só saem por ele.
-  const fixado = (job.payload as Record<string, unknown> | null)?.equipe_agente_id;
-  let agenteDoPedido = typeof fixado === 'string' ? fixado : null;
+  // A Marina autorizada na prévia do pedido: primeiro disparo, nova tentativa e retomada só saem por ela.
+  const autorizado = (equipe as { agente_id?: unknown } | null)?.agente_id;
+  const agenteDoPedido = typeof autorizado === 'string' ? autorizado : null;
   const adiar = async (ate: Date, motivo: string) => {
     // O disparo de agora termina "não enviado (adiado)"; a nova tentativa nasce viva, com o mesmo pedido e o mesmo agente.
     await registrarNaoEnviado(pool, escopo, equipe, `adiado:${motivo}`);
@@ -741,9 +741,8 @@ async function runRetornoDaEquipe(
     );
     const agente = routed.config;
     if (!agente || agente.pausedAt || agente.operationMode === 'assisted') return naoEnviado('marina_pausada');
-    // O roteador escolhe de novo a cada tentativa: outro agente que não o fixado não escreve por este pedido.
-    if (agenteDoPedido && agente.agentId !== agenteDoPedido) return naoEnviado('agente_mudou');
-    agenteDoPedido = agente.agentId;
+    // O roteador escolhe de novo a cada tentativa: outro agente que não o autorizado não escreve por este pedido.
+    if (agente.agentId !== agenteDoPedido) return naoEnviado('agente_mudou');
     await pool.query(
       `/* c01:retorno-equipe:fixar-agente */ update job_queue set payload = payload || jsonb_build_object('equipe_agente_id', $3::text)
         where organization_id = $1 and id = $2`,

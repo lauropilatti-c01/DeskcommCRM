@@ -6,6 +6,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
+import { resolveConversationTurn } from "@/lib/agent-engine/agent/resolve-turn-agent";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
 import { pessoaDaChave } from "@/lib/comercial-operacoes/consultas";
@@ -107,7 +108,26 @@ async function conversaDe(ctx: McpContext, id: string) {
     nome: (c.display_name as string | null) ?? null,
     telefone: (c.phone_number as string | null) ?? null,
     ultimaDoLead: (cv.last_inbound_at as string | null) ?? null,
+    canal: (cv.channel_session_id as string | null) ?? null,
   };
+}
+
+const SEM_LOG = { info() {}, warn() {}, error() {}, debug() {} };
+/**
+ * A Marina que vai escrever: a mesma escolha do disparo. Sem mensagem do lead o roteador não classifica
+ * (regra 6): só lê a conversa, sem IA e sem registro de decisão. Pausada ou assistida: nenhuma.
+ */
+async function marinaDaConversa(ctx: McpContext, conversationId: string, contactId: string, canal: string | null): Promise<string | null> {
+  if (!canal) return null;
+  const r = await resolveConversationTurn(
+    getRequestPool(),
+    {} as Parameters<typeof resolveConversationTurn>[1],
+    { tenantId: ctx.organizationId, leadId: contactId, jobId: "previa-retorno-da-equipe", conversationId, channelSessionId: canal, inbound: false },
+    // Sem mensagem do lead não há decisão a registrar; o no-op garante que a prévia nunca grava.
+    { log: SEM_LOG as never, registrarDecisao: async () => {} },
+  );
+  const a = r.config;
+  return a && !a.pausedAt && a.operationMode !== "assisted" ? a.agentId : null;
 }
 
 type Recusa = { recusa: string; mensagem: string };
@@ -269,6 +289,10 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
       alvo = { user_id: r.pessoa.user_id, nome: r.pessoa.nome };
     }
 
+    const agenteId = await marinaDaConversa(ctx, input.conversation_id, conversa.contactId, conversa.canal);
+    if (!agenteId)
+      return nada("marina_indisponivel", "A Marina não está atendendo esta conversa sozinha agora (pausada, em modo assistido ou sem agente). Nada foi agendado.");
+
     const motivo = motivoDe(quem.nome, input.o_que_perguntar);
     const existente = await retornoVivo(ctx, conversa.contactId);
     let doExistente: PedidoDaEquipe | null = null;
@@ -297,6 +321,7 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
       transferir_para_user_id: alvo?.user_id ?? null,
       transferir_para_nome: alvo?.nome ?? null,
       modo: modelo ? "modelo" : "agente",
+      agente_id: agenteId,
       modelo,
     };
     if (existente && doExistente) {

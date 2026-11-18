@@ -65,6 +65,7 @@ const pedido = (modo: "agente" | "modelo") => ({
   transferir_para_user_id: id(9),
   transferir_para_nome: "Priscila Lopes",
   modo,
+  agente_id: agente,
   modelo: modo === "modelo" ? { nome: "m", idioma: "pt_BR", valores: {}, contrato: "h", channel_session_id: channel, conteudo: "{}", destino: "55" } : null,
   agendado_em: "2026-11-17T19:00:00-03:00",
 });
@@ -250,10 +251,11 @@ describe("(C01) disparo do retorno pedido pela equipe", () => {
     naoEnviou("adiado:compra_sem_resposta");
   });
 
-  it("nova tentativa ou retomada com o agente fixado: o roteador escolhendo outro agente não escreve; o mesmo segue", async () => {
+  it("primeiro disparo, nova tentativa ou retomada: o roteador escolhendo outro agente que não a Marina autorizada não escreve; ela segue", async () => {
     h.conferir.mockResolvedValue({ tipo: "enviar", pedido: pedido("agente") });
     const outro = setup();
-    (outro.job.payload as Record<string, unknown>).equipe_agente_id = id(51);
+    // Primeiro disparo (nada fixado no job): o pedido autorizou outra Marina.
+    (outro.job.payload as { equipe: Record<string, unknown> }).equipe.agente_id = id(51);
     await outro.run();
     naoEnviou("agente_mudou");
     expect(h.agent).not.toHaveBeenCalled();

@@ -29,6 +29,8 @@ vi.mock("@/lib/followup/retorno-crm", async (original) => ({
   listaRetornosNoCrm: (...a: any[]) => lista(...a),
 }));
 vi.mock("./enviar-modelo-meta", () => ({ preparar: (...a: any[]) => preparar(...a) }));
+const roteia = vi.fn();
+vi.mock("@/lib/agent-engine/agent/resolve-turn-agent", () => ({ resolveConversationTurn: (...a: any[]) => roteia(...a) }));
 vi.mock("./_users", () => ({
   resolveUserNames: async (_s: unknown, ids: string[]) =>
     new Map(ids.map((id) => [id, ({ "aaaaaaaa-0000-4000-8000-000000000001": "Priscila Lopes", "aaaaaaaa-0000-4000-8000-000000000002": "Maria Luísa L. de Cerqueira", "aaaaaaaa-0000-4000-8000-000000000003": "Maria Souza", "aaaaaaaa-0000-4000-8000-000000000005": "Ana Paula" } as any)[id] ?? null])),
@@ -44,6 +46,7 @@ const ORG = "22222222-2222-4222-8222-222222222222",
   TOKEN = "44444444-4444-4444-8444-444444444444";
 const U = { u1: "aaaaaaaa-0000-4000-8000-000000000001", u2: "aaaaaaaa-0000-4000-8000-000000000002", u3: "aaaaaaaa-0000-4000-8000-000000000003", u4: "aaaaaaaa-0000-4000-8000-000000000004", u5: "aaaaaaaa-0000-4000-8000-000000000005" } as const;
 const SESSAO = "55555555-5555-4555-8555-555555555555";
+const MARINA = "66666666-6666-4666-8666-666666666666";
 const AGORA = new Date();
 const QUANDO = new Date(Math.ceil((+AGORA + 3 * 3_600_000) / 60_000) * 60_000).toISOString();
 
@@ -127,6 +130,7 @@ beforeEach(() => {
   chavesDaTrava = [];
   travaOcupada.valor = false;
   pessoa.mockResolvedValue({ user_id: U.u2, nome: "Maria Luísa L. de Cerqueira" });
+  roteia.mockResolvedValue({ config: { agentId: MARINA, operationMode: "automatic", pausedAt: null } });
   lista.mockImplementation(async () => ({ ok: true, retornos: cron.filter((l) => l.enabled && !l.cancelled_at).map(comoRetorno) }));
   // O agendador dublado grava a linha (com o pedido) como o real; na troca, como o real (`retorno-crm.ts`),
   // reescreve a MESMA linha com o pedido novo, e o pedido antigo deixa de existir em `pedido_id`.
@@ -225,9 +229,26 @@ describe("crm_agendar_retorno_da_equipe: o pedido", () => {
     expect(ref).toEqual({ contactId: "contato" });
     expect(input).toMatchObject({
       source: "equipe",
-      equipe: { conversation_id: CONV, modo: "agente", pedido_por_user_id: U.u2, transferir_para_user_id: U.u1, transferir_para_nome: "Priscila Lopes", substitui_pedido_id: null },
+      equipe: { conversation_id: CONV, modo: "agente", agente_id: MARINA, pedido_por_user_id: U.u2, transferir_para_user_id: U.u1, transferir_para_nome: "Priscila Lopes", substitui_pedido_id: null },
     });
+    // A Marina vem do roteador, como no disparo: sem mensagem do lead (sem classificar) e sem gravar decisão.
+    expect(roteia.mock.calls[0]![2]).toMatchObject({ conversationId: CONV, channelSessionId: "s", inbound: false });
+    await expect(roteia.mock.calls[0]![3].registrarDecisao()).resolves.toBeUndefined();
     expect(input.equipe.pedido_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
+  it("Marina pausada, assistida ou sem agente: recusa na prévia; trocada entre a prévia e a confirmação: o código não vale", async () => {
+    for (const config of [null, { agentId: MARINA, operationMode: "automatic", pausedAt: "2026-11-18T00:00:00Z" }, { agentId: MARINA, operationMode: "assisted", pausedAt: null }]) {
+      roteia.mockResolvedValue({ config });
+      expect(((await agendar.handler(pedido(), ctx(banco()))) as any).recusa).toBe("marina_indisponivel");
+    }
+    roteia.mockResolvedValue({ config: { agentId: MARINA, operationMode: "automatic", pausedAt: null } });
+    const db = banco();
+    const previa: any = await agendar.handler(pedido(), ctx(db));
+    roteia.mockResolvedValue({ config: { agentId: "66666666-6666-4666-8666-000000000002", operationMode: "automatic", pausedAt: null } });
+    const r: any = await agendar.handler(pedido({ confirmar: true, codigo_de_confirmacao: previa.codigo_de_confirmacao }), ctx(db));
+    expect(r.recusa).toBe("previa_invalida");
+    expect(agenda).not.toHaveBeenCalled();
   });
 
   it("código errado não agenda", async () => {

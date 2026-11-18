@@ -185,22 +185,6 @@ describe("casoParaAtendenteHandler", () => {
     expect(push).not.toHaveBeenCalled(); // o push sai pelo `lead.assigned` que a troca dispara
   });
 
-  it("(c01.34) caso da passagem combinada já nasce com a pessoa da vez: o negócio e o aviso vão a ela, não ao rodízio", async () => {
-    const combinada = { user_id: "lauro", em: ABERTO_EM() }; // nem é do papel agent: foi a pessoa pedida pela equipe
-    db.agent_cases[0]!.context_snapshot = { last_messages: [], c01_atendente: combinada };
-    expect(await casoParaAtendenteHandler.handle(evento())).toMatchObject({ status: "ok", detail: "atribuido" });
-    expect(db.crm_leads[0]!.owner_user_id).toBe("lauro");
-    // Sem negócio: o aviso vai a ela, pela vez já guardada.
-    db.crm_leads = [];
-    expect((await casoParaAtendenteHandler.handle(evento())).detail).toBe("sem_negocio:rodizio:sent:1");
-    expect(paraQuemVe.mock.calls.at(-1)![3]).toEqual(["lauro"]);
-    // Fora da equipe desde o pedido: o negócio volta ao rodízio.
-    db.crm_leads = [negocio("L1", "k1")];
-    db.user_organizations[2]!.revoked_at = "2026-11-18T00:00:00Z";
-    expect(await casoParaAtendenteHandler.handle(evento())).toMatchObject({ status: "ok", detail: "atribuido" });
-    expect(["maria", "priscila"]).toContain(db.crm_leads[0]!.owner_user_id);
-  });
-
   it("caso com lead_id (se o autor um dia preencher): usa o negócio dele", async () => {
     db.agent_cases[0]!.lead_id = "L1";
     db.agent_cases[0]!.conversation_id = null;

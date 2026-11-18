@@ -3772,8 +3772,6 @@ async function executarTurnoDoAgente(
         contextSnapshot: {
           contact_name: openingContext.context.contact.name,
           last_messages: openingContext.context.messages.slice(-5).map((m) => ({ direction: m.direction, body: m.body })),
-          // A pessoa combinada já é a da vez: o distribuidor de casos avisa e dá o negócio a ela, não ao rodízio.
-          c01_atendente: { user_id: marcaDoRetorno.transferir_para_user_id, em: casoDaPassagemAbertoEm },
         },
         kind: 'outro',
       },

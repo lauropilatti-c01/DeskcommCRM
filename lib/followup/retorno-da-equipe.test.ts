@@ -33,6 +33,7 @@ const pedido = (p: Partial<PedidoDaEquipe> = {}): PedidoDaEquipe => ({
   transferir_para_user_id: "11111111-1111-4111-8111-111111111111",
   transferir_para_nome: "Priscila Lopes",
   modo: "agente",
+  agente_id: AGENTE,
   modelo: null,
   agendado_em: new Date(+AGORA - 20 * H).toISOString(),
   ...p,
@@ -123,6 +124,11 @@ describe("retorno pedido pela equipe — regras puras", () => {
     // Sem pessoa combinada, nunca há passagem.
     expect(decisaoDaResposta(marca({ transferir_para_user_id: null, transferir_para_nome: null }), [saiu(PERGUNTA, 0), lead("sim", 1)])).toBe("sem_oferta");
     expect(classificarResposta(["   "], "Priscila")).toBe("duvida");
+    // Entrada sem texto (áudio sem transcrição, imagem) pode ser a retratação: dúvida, mesmo depois de um sim.
+    expect(decisaoDaResposta(marca(), [saiu(PERGUNTA, 0), lead("Sim", 1), lead("", 2)])).toBe("duvida");
+    expect(decisaoDaResposta(marca(), [saiu(PERGUNTA, 0), lead("", 1)])).toBe("duvida");
+    // Refeita a pergunta, o sim novo vale.
+    expect(decisaoDaResposta(marca(), [saiu(PERGUNTA, 0), lead("", 1), saiu(PERGUNTA, 2), lead("sim", 3)])).toBe("aceite");
   });
 
   it("pedido igual só com tudo igual: conversa, destino, modelo e texto", () => {
@@ -189,8 +195,9 @@ describe("retorno pedido pela equipe — conferência no envio", () => {
     ["Marina pausada (o agente fixado)", linha({ agente_ativo: false }), AGORA, "marina_pausada"],
     ["pedido cancelado pela pessoa", linha({ pedido_cancelado: true }), AGORA, "cancelado"],
     ["pedido trocado por outro", linha({ pedido_cancelado: null }), AGORA, "pedido_substituido"],
-  ])("não envia: %s", async (_n, r, agora, motivo) => {
-    const p = pedido();
+    ["outra Marina que não a autorizada na prévia", linha(), AGORA, "agente_mudou", ID(51)],
+  ])("não envia: %s", async (_n, r, agora, motivo, autorizada?: string) => {
+    const p = pedido(autorizada ? { agente_id: autorizada } : {});
     expect(await conferir(r, p, compra("nao_comprou_confirmado"), agora as Date)).toEqual({ tipo: "nao_enviar", motivo });
   });
 
@@ -272,7 +279,7 @@ describe("retorno pedido pela equipe — a passagem só acontece com o recibo do
   });
 
   it("retratação chegada depois da primeira decisão: relida sob a trava, desfaz e não atribui", async () => {
-    for (const depois of ["não, espera", "Quanto custa?"]) {
+    for (const depois of ["não, espera", "Quanto custa?", ""]) {
       const c = cliente({ avisos: [avisoDaPassagem("Priscila Lopes")], mensagens: [...conversaAceita, lead(depois, 126)] });
       expect(await concluir(c), depois).toBe("mudou");
       expect(c.sqls.some((q) => q.includes("fn_conversation_assign"))).toBe(false);

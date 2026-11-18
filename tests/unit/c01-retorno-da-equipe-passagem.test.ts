@@ -98,8 +98,6 @@ describe('(C01, -c01.34) resposta do cliente à pergunta de passagem, no turno a
     expect(String(fim)).toMatch(/config LLM/);
     expect(c.casos()).toHaveLength(1);
     expect(c.casos()[0]).toEqual(expect.arrayContaining([ORG, CONVERSA, 'agente-1', 'Cliente aceitou falar com Priscila Lopes']));
-    // A pessoa combinada já vai como a da vez: o distribuidor de casos avisa e dá o negócio a ela.
-    expect(JSON.parse(String(c.casos()[0]![6])).c01_atendente).toEqual({ user_id: PRISCILA, em: AGORA.toISOString() });
     expect(c.marcaTirada()).toEqual([]);
   });
 

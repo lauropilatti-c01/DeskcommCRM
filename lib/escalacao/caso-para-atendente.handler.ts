@@ -526,11 +526,7 @@ async function abrir(row: EventRow, caseId: string, trava: Trava): Promise<Handl
     return resultado("ok", `ja_tinha_responsavel:sent:${sent}`);
   }
 
-  // Caso que nasceu com a pessoa da vez (passagem combinada pela equipe): o negócio vai a ela, se ainda está na equipe.
-  const combinada = vezNoCaso(c.context_snapshot?.c01_atendente)?.user_id;
-  const ativaCombinada = combinada ? await membrosAtivos(admin as unknown as AdminDoPush, org, [combinada]) : null;
-  if (combinada && ativaCombinada === null) return tentarDeNovo("leitura da equipe falhou");
-  const escolhida = combinada && ativaCombinada?.has(combinada) ? combinada : await atendenteDaVez(admin, org, caseId);
+  const escolhida = await atendenteDaVez(admin, org, caseId);
   if (falhou(escolhida)) return tentarDeNovo(escolhida.erro);
   if (!escolhida || escolhida === "ninguem_pode") return resultado("skipped", "sem_atendente");
 
