@@ -31,6 +31,12 @@ vi.mock("@/lib/followup/retorno-crm", async (original) => ({
 vi.mock("./enviar-modelo-meta", () => ({ preparar: (...a: any[]) => preparar(...a) }));
 const roteia = vi.fn();
 vi.mock("@/lib/agent-engine/agent/resolve-turn-agent", () => ({ resolveConversationTurn: (...a: any[]) => roteia(...a) }));
+// A faixa das 8h às 21h depende da hora em que a suíte roda: dublada como "aberta"; o teste da faixa usa a real.
+const janela = vi.fn();
+vi.mock("@/lib/agent-engine/agent/janela-de-atendimento", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  msAteAJanelaAbrir: (...a: any[]) => janela(...a),
+}));
 vi.mock("./_users", () => ({
   resolveUserNames: async (_s: unknown, ids: string[]) =>
     new Map(ids.map((id) => [id, ({ "aaaaaaaa-0000-4000-8000-000000000001": "Priscila Lopes", "aaaaaaaa-0000-4000-8000-000000000002": "Maria Luísa L. de Cerqueira", "aaaaaaaa-0000-4000-8000-000000000003": "Maria Souza", "aaaaaaaa-0000-4000-8000-000000000005": "Ana Paula" } as any)[id] ?? null])),
@@ -129,6 +135,7 @@ beforeEach(() => {
   recibos = {};
   chavesDaTrava = [];
   travaOcupada.valor = false;
+  janela.mockReturnValue(null);
   pessoa.mockResolvedValue({ user_id: U.u2, nome: "Maria Luísa L. de Cerqueira" });
   roteia.mockResolvedValue({ config: { agentId: MARINA, operationMode: "automatic", pausedAt: null } });
   lista.mockImplementation(async () => ({ ok: true, retornos: cron.filter((l) => l.enabled && !l.cancelled_at).map(comoRetorno) }));
@@ -274,6 +281,28 @@ describe("crm_agendar_retorno_da_equipe: o pedido", () => {
     expect(agenda).toHaveBeenCalledTimes(1);
   });
 
+  it("remarcar o mesmo pedido depois de cancelado: a prévia nova dá outro código e agenda; o código antigo segue recusado", async () => {
+    const db = banco();
+    const primeiro = await agendarConfirmado(db);
+    expect(((await cancelar.handler({ conversation_id: CONV }, ctx(db))) as any).etapa).toBe("cancelado");
+    const segundo = await agendarConfirmado(db);
+    expect(segundo.previa.codigo_de_confirmacao).not.toBe(primeiro.previa.codigo_de_confirmacao);
+    expect(segundo.ok).toMatchObject({ etapa: "agendado", retorno_id: "r2" });
+    const velho: any = await agendar.handler(pedido({ confirmar: true, codigo_de_confirmacao: primeiro.previa.codigo_de_confirmacao }), ctx(db));
+    expect(velho.recusa).toBe("pedido_encerrado");
+    expect(agenda).toHaveBeenCalledTimes(2);
+  });
+
+  it("fora das 8h às 21h de Brasília: a prévia já recusa, sem gravar nada", async () => {
+    const real = (await vi.importActual<typeof import("@/lib/agent-engine/agent/janela-de-atendimento")>("@/lib/agent-engine/agent/janela-de-atendimento")).msAteAJanelaAbrir;
+    janela.mockImplementation(real as any);
+    const noite: any = await agendar.handler(pedido({ quando: "2030-01-10T22:30:00-03:00" }), ctx(banco()));
+    expect(noite).toMatchObject({ recusa: "horario_nao_permitido", nenhum_agendamento_realizado: true });
+    const manha: any = await agendar.handler(pedido({ quando: "2030-01-10T10:00:00-03:00" }), ctx(banco()));
+    expect(manha.recusa).not.toBe("horario_nao_permitido");
+    expect(agenda).not.toHaveBeenCalled();
+  });
+
   it("mesmo assunto e hora com OUTRA pessoa de destino: não é o mesmo pedido (pede substituir)", async () => {
     const db = banco();
     await agendarConfirmado(db);
@@ -372,6 +401,14 @@ describe("crm_cancelar_retorno_da_equipe", () => {
     expect(chavesDaTrava).toEqual([`callback:${ORG}:contato`]);
     const tirou = sql.mock.calls.find(([q]) => q.includes("c01:retorno-equipe:tirar-marca"));
     expect(tirou![1]).toEqual([ORG, CONV, "c01_retorno_equipe", cron[0]!.payload.equipe.pedido_id]);
+  });
+
+  it("cancelar de novo o que já foi desmarcado antes do disparo: não diz que o disparo começou", async () => {
+    const db = banco();
+    await agendarConfirmado(db);
+    await cancelar.handler({ conversation_id: CONV }, ctx(db));
+    const r: any = await cancelar.handler({ conversation_id: CONV }, ctx(db));
+    expect(r).toMatchObject({ etapa: "cancelado", nenhum_envio_realizado: true });
   });
 
   it("só a conversa pedida: cancelar na outra conversa do contato não toca neste retorno", async () => {
