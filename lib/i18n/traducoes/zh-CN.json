@@ -863,6 +863,7 @@
   "O agente não voltará a falar com esta pessoa no horário combinado, e vai saber que você desmarcou.": "AI 智能体不会在约定时间再与这个人联系，并且会知道你已取消。",
   "O lead não receberá mais mensagens deste fluxo. Essa ação não pode ser desfeita.": "该销售线索将不再收到此流程的消息。此操作无法撤销。",
   "Aguardando resposta": "等待回复",
+  "Aguardando nossa resposta": "等待我们回复",
   "Pausado (atendimento humano)": "已暂停（人工客服）",
   "Pausado por uma pessoa": "已被人工暂停",
   "Coletando respostas do roteiro": "正在收集问卷回答",
