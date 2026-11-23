@@ -3,9 +3,11 @@
  * responder ao cliente, e a etiqueta `aluno` posta na conversa aparece no
  * cartão (lib/inbox/c01-aguardando-resposta.ts).
  */
-import { render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { PedidosDaMarina } from "./PedidosDaMarina";
 import { ConversationListItem } from "./ConversationListItem";
 import { conversaDeExemplo } from "./__fixtures__/conversa";
 
@@ -36,9 +38,31 @@ describe("C01 — Aguardando nossa resposta", () => {
   });
 
   it("um pedido aberto da Marina continua visível depois da resposta humana", () => {
-    render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo, pedidos: [{ id: "caso" }] }} {...props} />);
+    render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo, pedidos: [{ id: "caso", title: "Ajuda" }] }} {...props} />);
     expect(screen.getByText("Marina pediu ajuda")).toBeInTheDocument();
     expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+  });
+
+  it("o cartão abre a conversa certa e dois pedidos apontam para seus próprios detalhes", () => {
+    const pedidos = [{ id: "caso-a", title: "Primeira dúvida" }, { id: "caso-b", title: "Segunda dúvida" }];
+    function CarteiraDeTeste() {
+      const [selecionada, selecionar] = useState<string | null>(null);
+      return (
+        <>
+          <ConversationListItem conversation={{ ...comDona, pedidos }} {...props} onSelect={selecionar} />
+          {selecionada === comDona.id && <PedidosDaMarina pedidos={pedidos} />}
+        </>
+      );
+    }
+    const { container } = render(<CarteiraDeTeste />);
+    expect(screen.queryByText("Pedidos da Marina (2)")).toBeNull();
+    fireEvent.click(botaoDaLinha(container));
+    fireEvent.click(screen.getByText("Pedidos da Marina (2)"));
+    for (const pedido of pedidos) {
+      const link = screen.getByRole("link", { name: pedido.title });
+      expect(link).toHaveAttribute("href", "/app/ai/cases?caso=" + pedido.id);
+      expect(link).toHaveAttribute("target", "_blank");
+    }
   });
 
   it("outra saída mais recente não apaga a pendência sem resposta humana", () => {

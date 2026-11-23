@@ -179,7 +179,7 @@ export async function listConversationsHandler(
   supabase: SB,
   ctx: HandlerCtx,
   q: ListConversationsQuery,
-  incluirPendenciasDaInbox = false,
+  inbox?: { podeLerCasos: boolean },
 ): Promise<ListConversationsResult> {
   // Fila: ordena por TEMPO DE ESPERA — quem espera há mais tempo primeiro. A
   // régua é `awaiting_since` = a mensagem do cliente MAIS ANTIGA sem resposta
@@ -202,9 +202,11 @@ export async function listConversationsHandler(
   const asc = isQueue;
 
   // Os dois embeds são LEFT. Uma conversa sem resposta/sem caso permanece na página.
-  const colunas = incluirPendenciasDaInbox
-    ? `${SELECT_COLS},respostas:messages!messages_conversation_id_fkey(sent_at),pedidos:agent_cases!agent_cases_conversation_id_fkey(id)`
-    : SELECT_COLS;
+  const colunas = [
+    SELECT_COLS,
+    inbox && "respostas:messages!messages_conversation_id_fkey(sent_at)",
+    inbox?.podeLerCasos && "pedidos:agent_cases!agent_cases_conversation_id_fkey(id,title)",
+  ].filter(Boolean).join(",");
   let query = supabase
     .from("conversations")
     .select(colunas)
@@ -213,7 +215,7 @@ export async function listConversationsHandler(
     .order("id", { ascending: asc })
     .limit(q.limit + 1);
 
-  if (incluirPendenciasDaInbox) {
+  if (inbox) {
     query = query
       .eq("respostas.organization_id", ctx.organization_id)
       .eq("respostas.direction", "outbound")
@@ -233,10 +235,14 @@ export async function listConversationsHandler(
       ].join(","), { referencedTable: "respostas" })
       .is("respostas.metadata->>campaign_id", null)
       .order("sent_at", { ascending: false, referencedTable: "respostas" })
-      .limit(1, { referencedTable: "respostas" })
+      .limit(1, { referencedTable: "respostas" });
+  }
+  if (inbox?.podeLerCasos) {
+    query = query
       .eq("pedidos.organization_id", ctx.organization_id)
       .eq("pedidos.status", "awaiting_human")
-      .limit(1, { referencedTable: "pedidos" });
+      .order("opened_at", { ascending: true, referencedTable: "pedidos" })
+      .order("id", { ascending: true, referencedTable: "pedidos" });
   }
 
   // Contato pessoal some da lista (spec 21, etapa 7 — critério 1): conversa cujo
