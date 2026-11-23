@@ -228,6 +228,7 @@ export function ConversationListItem({
     last_outbound_at: conversation.last_outbound_at,
     comAutomatico: isAi,
     encerrada: STATUS_ENCERRADOS.has(conversation.status),
+    contatoFora: Boolean(c?.is_blocked) || Boolean(c?.is_anonymized),
   });
   const dot = COR_DO_COMANDO[comando.quem] ?? COR_DO_COMANDO.ninguem;
   // A cor sozinha não se explica: quem não decorou a tabela perguntava o que
@@ -285,7 +286,6 @@ export function ConversationListItem({
       className={cn(
         "relative flex w-full items-start border-b border-border/70",
         selecionado && "bg-accent-soft",
-        aguarda && !selecionado && !isSelected && "bg-amber-500/10",
       )}
     >
       {/*
@@ -327,6 +327,8 @@ export function ConversationListItem({
           // translúcido, e pintar os dois o somava (prévia a 3,2:1). O botão fica
           // transparente também no hover/foco, senão o cinza do hover cobria só ele
           // e a linha ficava em dois tons; o foco vira anel, como o da caixa.
+          // C01: o âmbar pinta o botão, e não o wrapper, para o hover não deixar a linha em dois tons.
+          aguarda && !selecionado && !isSelected && "bg-amber-500/10 hover:bg-amber-500/20",
           isSelected &&
             (selecionado
               ? "hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
@@ -442,9 +444,9 @@ export function ConversationListItem({
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
             {aguarda && (
               <Badge
-                variant="outline"
+                variant="warning"
                 data-testid="selo-aguardando-resposta"
-                className="h-4 border-amber-500/60 px-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                className="h-4 px-1.5 text-[10px] font-medium"
               >
                 {t("Aguardando nossa resposta")}
               </Badge>

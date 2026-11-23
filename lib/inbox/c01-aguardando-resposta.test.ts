@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { aguardaNossaResposta, etiquetasDoCartao } from "./c01-aguardando-resposta";
 
-const base = { comAutomatico: false, encerrada: false };
+const base = { comAutomatico: false, encerrada: false, contatoFora: false };
 
 describe("aguardaNossaResposta", () => {
   it("cliente escreveu depois da nossa última saída: aguarda", () => {
@@ -27,8 +27,13 @@ describe("aguardaNossaResposta", () => {
 
   it("com o automático ou encerrada: não aguarda", () => {
     const escreveu = { last_inbound_at: "2026-11-23T17:05:00Z", last_outbound_at: "2026-11-23T17:00:00Z" };
-    expect(aguardaNossaResposta({ ...escreveu, comAutomatico: true, encerrada: false })).toBe(false);
-    expect(aguardaNossaResposta({ ...escreveu, comAutomatico: false, encerrada: true })).toBe(false);
+    expect(aguardaNossaResposta({ ...base, ...escreveu, comAutomatico: true })).toBe(false);
+    expect(aguardaNossaResposta({ ...base, ...escreveu, encerrada: true })).toBe(false);
+  });
+
+  it("contato bloqueado ou anonimizado: não aguarda", () => {
+    const escreveu = { last_inbound_at: "2026-11-23T17:05:00Z", last_outbound_at: "2026-11-23T17:00:00Z" };
+    expect(aguardaNossaResposta({ ...base, ...escreveu, contatoFora: true })).toBe(false);
   });
 });
 

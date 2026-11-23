@@ -11,42 +11,61 @@ import { conversaDeExemplo } from "./__fixtures__/conversa";
 
 const { conversation, props } = conversaDeExemplo;
 
+// Com dona, para a conversa não contar como do automático: assim o selo depende só das datas.
+const comDona = {
+  ...conversation,
+  unread_count_for_assignee: 0,
+  assigned_to_user_id: "user-1",
+  assigned_to_user_name: "Ana",
+  assignee_kind: "user",
+} as typeof conversation;
+const clienteEscreveuPorUltimo = { last_inbound_at: "2026-11-23T17:05:00.000Z", last_outbound_at: "2026-11-23T17:00:00.000Z" };
+const respondemosPorUltimo = { last_inbound_at: "2026-11-23T17:00:00.000Z", last_outbound_at: "2026-11-23T17:05:00.000Z" };
+const botaoDaLinha = (container: HTMLElement) => container.querySelector("[data-conversation-id]") as HTMLElement;
+
 describe("C01 — Aguardando nossa resposta", () => {
-  it("cliente escreveu e ninguém respondeu: o selo aparece, mesmo com a conversa já lida", () => {
-    render(
-      <ConversationListItem
-        conversation={{
-          ...conversation,
-          unread_count_for_assignee: 0,
-          assigned_to_user_id: "user-1",
-          assigned_to_user_name: "Ana",
-          assignee_kind: "user",
-          last_inbound_at: "2026-11-23T17:05:00.000Z",
-          last_outbound_at: "2026-11-23T17:00:00.000Z",
-        }}
-        {...props}
-      />,
-    );
+  it("cliente escreveu e ninguém respondeu: o selo e o âmbar aparecem, mesmo com a conversa já lida", () => {
+    const { container } = render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo }} {...props} />);
     expect(screen.getByTestId("selo-aguardando-resposta")).toHaveTextContent("Aguardando nossa resposta");
+    expect(botaoDaLinha(container).className).toContain("bg-amber-500/10");
   });
 
-  it("respondemos depois do cliente: o selo some", () => {
+  it("respondemos depois do cliente: o selo some (mesma conversa, só as datas trocadas)", () => {
+    render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo }} {...props} />);
+    expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+  });
+
+  it("na fila (a Marina passou e ninguém pegou), o cliente que escreveu também aparece", () => {
     render(
       <ConversationListItem
-        conversation={{
-          ...conversation,
-          last_inbound_at: "2026-11-23T17:00:00.000Z",
-          last_outbound_at: "2026-11-23T17:05:00.000Z",
-        }}
+        conversation={{ ...conversation, ...clienteEscreveuPorUltimo, contacts: { ...conversation.contacts!, force_human: true } }}
         {...props}
       />,
     );
-    expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+    expect(screen.getByTestId("selo-aguardando-resposta")).toBeInTheDocument();
   });
 
   it("conversa encerrada não mostra o selo", () => {
-    render(<ConversationListItem conversation={{ ...conversation, status: "closed" }} {...props} />);
+    render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo, status: "closed" }} {...props} />);
     expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+  });
+
+  it("contato bloqueado (pediu para sair) não mostra o selo", () => {
+    render(
+      <ConversationListItem
+        conversation={{ ...comDona, ...clienteEscreveuPorUltimo, contacts: { ...conversation.contacts!, is_blocked: true } }}
+        {...props}
+      />,
+    );
+    expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+  });
+
+  it("linha aberta: o selo fica, o âmbar não pinta por cima da seleção", () => {
+    const { container } = render(
+      <ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo }} {...props} isSelected />,
+    );
+    expect(screen.getByTestId("selo-aguardando-resposta")).toBeInTheDocument();
+    expect(botaoDaLinha(container).className).not.toContain("bg-amber-500/10");
   });
 });
 

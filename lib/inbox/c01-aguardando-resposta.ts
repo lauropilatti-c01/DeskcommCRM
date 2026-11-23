@@ -16,9 +16,11 @@
  * a última mensagem do cliente, `last_outbound_at` a última que saiu para ele.
  * Nota interna não grava `last_outbound_at`, então não apaga o destaque.
  *
- * shortcut: o envio que falha no pré-voo ainda grava `last_outbound_at` e apaga
- * o destaque (a bolha aparece como falha dentro da conversa); se a equipe
- * precisar, ler o status da última saída na consulta da lista.
+ * shortcut: qualquer saída para o cliente apaga o destaque, mesmo sem uma pessoa
+ * ter respondido: envio que falhou (no pré-voo ou depois, pelo status do canal),
+ * mensagem na fila com o canal fora, disparo de campanha e acompanhamento
+ * automático. É a mesma régua de `awaiting_since`. Se a equipe precisar, ler o
+ * status e a origem da última saída na consulta da lista.
  */
 
 /** Etiquetas que vêm primeiro no cartão, antes das outras. */
@@ -29,15 +31,18 @@ export const ETIQUETAS_PRIMEIRO = ["aluno"] as const;
  * não está com o automático nem encerrada.
  *
  * Conversa com o automático fica de fora: a IA responde em segundos e o cartão
- * piscaria. `encerrada` fica de fora porque fechar não é esperar resposta.
+ * piscaria. `encerrada` fica de fora porque fechar não é esperar resposta, e
+ * `contatoFora` (bloqueado, pediu para sair, ou anonimizado) porque não se
+ * responde a ele: o destaque nunca sairia e convidaria a desbloquear.
  */
 export function aguardaNossaResposta(c: {
   last_inbound_at?: string | null;
   last_outbound_at?: string | null;
   comAutomatico: boolean;
   encerrada: boolean;
+  contatoFora: boolean;
 }): boolean {
-  if (c.comAutomatico || c.encerrada || !c.last_inbound_at) return false;
+  if (c.comAutomatico || c.encerrada || c.contatoFora || !c.last_inbound_at) return false;
   if (!c.last_outbound_at) return true;
   return Date.parse(c.last_inbound_at) > Date.parse(c.last_outbound_at);
 }
