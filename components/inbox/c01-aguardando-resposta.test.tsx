@@ -7,7 +7,7 @@ import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { PedidosDaMarina } from "./PedidosDaMarina";
+import { PedidosDaIA } from "./PedidosDaIA";
 import { ConversationListItem } from "./ConversationListItem";
 import { conversaDeExemplo } from "./__fixtures__/conversa";
 
@@ -37,9 +37,9 @@ describe("C01 — Aguardando nossa resposta", () => {
     expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
   });
 
-  it("um pedido aberto da Marina continua visível depois da resposta humana", () => {
+  it("um pedido aberto da IA continua visível depois da resposta humana", () => {
     render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo, pedidos: [{ id: "caso", title: "Ajuda" }] }} {...props} />);
-    expect(screen.getByText("Marina pediu ajuda")).toBeInTheDocument();
+    expect(screen.getByText("IA pediu ajuda")).toBeInTheDocument();
     expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
   });
 
@@ -50,14 +50,14 @@ describe("C01 — Aguardando nossa resposta", () => {
       return (
         <>
           <ConversationListItem conversation={{ ...comDona, pedidos }} {...props} onSelect={selecionar} />
-          {selecionada === comDona.id && <PedidosDaMarina pedidos={pedidos} />}
+          {selecionada === comDona.id && <PedidosDaIA pedidos={pedidos} />}
         </>
       );
     }
     const { container } = render(<CarteiraDeTeste />);
-    expect(screen.queryByText("Pedidos da Marina (2)")).toBeNull();
+    expect(screen.queryByText("Pedidos da IA (2)")).toBeNull();
     fireEvent.click(botaoDaLinha(container));
-    fireEvent.click(screen.getByText("Pedidos da Marina (2)"));
+    fireEvent.click(screen.getByText("Pedidos da IA (2)"));
     for (const pedido of pedidos) {
       const link = screen.getByRole("link", { name: pedido.title });
       expect(link).toHaveAttribute("href", "/app/ai/cases?caso=" + pedido.id);

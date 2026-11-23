@@ -446,7 +446,7 @@ export function ConversationListItem({
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
             {marinaPediuAjuda && (
               <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-medium">
-                {t("Marina pediu ajuda")}
+                {t("IA pediu ajuda")}
               </Badge>
             )}
             {aguarda && (

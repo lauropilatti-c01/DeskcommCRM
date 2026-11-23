@@ -24,7 +24,7 @@ import { BarraDeAcoesEmLote } from "./BarraDeAcoesEmLote";
 import { InboxFilters, type InboxFiltersValue, type InboxTab } from "./InboxFilters";
 import { ChatThread } from "./ChatThread";
 import { Composer, type ComposerHandle } from "./Composer";
-import { PedidosDaMarina } from "./PedidosDaMarina";
+import { PedidosDaIA } from "./PedidosDaIA";
 import { ConversationHeader } from "./ConversationHeader";
 import { BotaoIniciarConversa } from "./PainelIniciarConversa";
 import { RetentionNotice } from "./RetentionNotice";
@@ -856,7 +856,7 @@ export function InboxLayout({
               buscaAberta={buscaAberta}
               botaoBuscaRef={botaoBuscaRef}
             />
-            <PedidosDaMarina key={`pedidos-${selectedConversation.id}`} pedidos={selectedConversation.pedidos} />
+            <PedidosDaIA key={`pedidos-${selectedConversation.id}`} pedidos={selectedConversation.pedidos} />
             {buscaAberta && (
               <div className="flex items-center gap-2 border-b border-border px-4 py-1.5">
                 <MagnifyingGlass size={16} className="shrink-0 text-muted-foreground" aria-hidden />
