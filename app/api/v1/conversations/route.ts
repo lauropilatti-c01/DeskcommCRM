@@ -97,6 +97,7 @@ export async function GET(req: NextRequest): Promise<Response> {
         idioma: authUser?.idioma,
       },
       qsParsed.data,
+      true, // A Inbox mostra as pendências. As listagens MCP mantêm o contrato anterior.
     );
     // O nome de quem atende entra AQUI, na borda HTTP, e não no handler: o
     // handler é compartilhado com as tools MCP, que já resolvem o nome por conta

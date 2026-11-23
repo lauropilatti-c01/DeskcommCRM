@@ -19,8 +19,8 @@ const comDona = {
   assigned_to_user_name: "Ana",
   assignee_kind: "user",
 } as typeof conversation;
-const clienteEscreveuPorUltimo = { last_inbound_at: "2026-11-23T17:05:00.000Z", last_outbound_at: "2026-11-23T17:00:00.000Z" };
-const respondemosPorUltimo = { last_inbound_at: "2026-11-23T17:00:00.000Z", last_outbound_at: "2026-11-23T17:05:00.000Z" };
+const clienteEscreveuPorUltimo = { last_inbound_at: "2026-11-23T17:05:00.000Z", respostas: [{ sent_at: "2026-11-23T17:00:00.000Z" }] };
+const respondemosPorUltimo = { last_inbound_at: "2026-11-23T17:00:00.000Z", respostas: [{ sent_at: "2026-11-23T17:05:00.000Z" }] };
 const botaoDaLinha = (container: HTMLElement) => container.querySelector("[data-conversation-id]") as HTMLElement;
 
 describe("C01 — Aguardando nossa resposta", () => {
@@ -33,6 +33,17 @@ describe("C01 — Aguardando nossa resposta", () => {
   it("respondemos depois do cliente: o selo some (mesma conversa, só as datas trocadas)", () => {
     render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo }} {...props} />);
     expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+  });
+
+  it("um pedido aberto da Marina continua visível depois da resposta humana", () => {
+    render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo, pedidos: [{ id: "caso" }] }} {...props} />);
+    expect(screen.getByText("Marina pediu ajuda")).toBeInTheDocument();
+    expect(screen.queryByTestId("selo-aguardando-resposta")).toBeNull();
+  });
+
+  it("outra saída mais recente não apaga a pendência sem resposta humana", () => {
+    render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo, last_outbound_at: "2026-11-23T18:00:00Z" }} {...props} />);
+    expect(screen.getByTestId("selo-aguardando-resposta")).toBeInTheDocument();
   });
 
   it("na fila (a Marina passou e ninguém pegou), o cliente que escreveu também aparece", () => {

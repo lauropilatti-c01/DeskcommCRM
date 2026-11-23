@@ -36,6 +36,9 @@ export interface Conversation {
    */
   awaiting_since?: string | null;
   last_outbound_at: string | null;
+  /** Projeções opcionais da lista da Inbox, uma linha por conversa no máximo. */
+  respostas?: { sent_at: string }[];
+  pedidos?: { id: string }[];
   last_message_at: string | null;
   last_message_preview: string | null;
   unread_count_for_assignee: number;
