@@ -37,7 +37,7 @@ describe("a Inbox só lê os títulos de Casos com a mesma autorização do seu 
     auth.requireRole.mockResolvedValue({ ok: aceita, org: { orgId: org } });
     const resposta = await GET(new NextRequest("http://localhost/api/v1/conversations?pedidos_da_equipe=true"));
     expect(resposta.status).toBe(200);
-    expect(auth.listar.mock.calls[0][3]).toEqual({ podeLerCasos: esperado });
+    expect(auth.listar.mock.calls[0]?.[3]).toEqual({ podeLerCasos: esperado });
     if (role === "viewer") expect(auth.requireRole).not.toHaveBeenCalled();
     else expect(auth.requireRole).toHaveBeenCalledWith("agent", expect.objectContaining({ resource: "agent_cases" }));
   });
