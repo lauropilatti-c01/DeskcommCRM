@@ -22,6 +22,7 @@ import type { ConversationWithContact } from "@/hooks/inbox/useConversationsReal
 import { rotuloParaAEquipe } from "@/lib/contacts/rotulo-do-contato";
 import { phoneForDisplay } from "@/lib/channels/phone-variants";
 import { rotuloDoCanalDaConversa } from "@/lib/channels/estado";
+import { aguardaNossaResposta, etiquetasDoCartao } from "@/lib/inbox/c01-aguardando-resposta";
 
 interface Props {
   conversation: ConversationWithContact;
@@ -169,7 +170,8 @@ export function ConversationListItem({
   const c = conversation.contacts ?? null;
   const displayName = rotuloParaAEquipe(c, t);
   const phoneFallback = c?.phone_number ? phoneForDisplay(c.phone_number) : "??";
-  const tags = c?.tags ?? [];
+  // C01: as da conversa também entram, com `aluno` na frente (lib/inbox/c01-aguardando-resposta.ts).
+  const tags = etiquetasDoCartao(c?.tags, conversation.tags);
   const visibleTags = tags.slice(0, 2);
   const overflow = tags.length - visibleTags.length;
   const preview = conversation.last_message_preview?.trim() || t("Sem mensagens");
@@ -220,6 +222,14 @@ export function ConversationListItem({
     automaticoDaOrg,
   });
   const isAi = comando.quem === "automatico";
+  // C01: o cliente escreveu e ninguém respondeu; só uma resposta enviada apaga (abrir não).
+  const aguarda = aguardaNossaResposta({
+    last_inbound_at: conversation.last_inbound_at,
+    last_outbound_at: conversation.last_outbound_at,
+    comAutomatico: isAi,
+    encerrada: STATUS_ENCERRADOS.has(conversation.status),
+    contatoFora: Boolean(c?.is_blocked) || Boolean(c?.is_anonymized),
+  });
   const dot = COR_DO_COMANDO[comando.quem] ?? COR_DO_COMANDO.ninguem;
   // A cor sozinha não se explica: quem não decorou a tabela perguntava o que
   // cada bolinha queria dizer. A palavra é a de ROTULO_DO_COMANDO, o rótulo que
@@ -263,6 +273,7 @@ export function ConversationListItem({
     : t("Usar como exemplo para a IA");
 
   const temSelos =
+    aguarda ||
     visibleTags.length > 0 ||
     exemploMarcado ||
     (mostrarAtendente && comando.quem === "humano") ||
@@ -316,6 +327,8 @@ export function ConversationListItem({
           // translúcido, e pintar os dois o somava (prévia a 3,2:1). O botão fica
           // transparente também no hover/foco, senão o cinza do hover cobria só ele
           // e a linha ficava em dois tons; o foco vira anel, como o da caixa.
+          // C01: o âmbar pinta o botão, e não o wrapper, para o hover não deixar a linha em dois tons.
+          aguarda && !selecionado && !isSelected && "bg-amber-500/10 hover:bg-amber-500/20",
           isSelected &&
             (selecionado
               ? "hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
@@ -429,6 +442,15 @@ export function ConversationListItem({
 
         {temSelos && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {aguarda && (
+              <Badge
+                variant="warning"
+                data-testid="selo-aguardando-resposta"
+                className="h-4 px-1.5 text-[10px] font-medium"
+              >
+                {t("Aguardando nossa resposta")}
+              </Badge>
+            )}
             {/* O SELO DO EXEMPLO vem ANTES das etiquetas de propósito: a faixa
                 mostra no máximo 2 etiquetas e as que sobram viram "+N". Um
                 estado que decide se a conversa entra na base de conhecimento
