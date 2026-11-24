@@ -25,6 +25,7 @@ import { InboxFilters, type InboxFiltersValue, type InboxTab } from "./InboxFilt
 import { ChatThread } from "./ChatThread";
 import { Composer, type ComposerHandle } from "./Composer";
 import { PedidosDaIA } from "./PedidosDaIA";
+import { C01AcompanhamentoConversa } from "./c01-acompanhamento-conversa"; // (C01, c01.38)
 import { ConversationHeader } from "./ConversationHeader";
 import { BotaoIniciarConversa } from "./PainelIniciarConversa";
 import { RetentionNotice } from "./RetentionNotice";
@@ -857,6 +858,7 @@ export function InboxLayout({
               botaoBuscaRef={botaoBuscaRef}
             />
             <PedidosDaIA key={`pedidos-${selectedConversation.id}`} pedidos={selectedConversation.pedidos} />
+            <C01AcompanhamentoConversa key={`c01-acompanhamento-${selectedConversation.id}`} conversationId={selectedConversation.id} />
             {buscaAberta && (
               <div className="flex items-center gap-2 border-b border-border px-4 py-1.5">
                 <MagnifyingGlass size={16} className="shrink-0 text-muted-foreground" aria-hidden />

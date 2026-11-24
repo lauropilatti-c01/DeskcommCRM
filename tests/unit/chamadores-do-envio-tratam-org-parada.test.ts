@@ -37,6 +37,8 @@ const CHAMADORES: Record<string, string> = {
   "lib/campanhas/acoes.ts": "ação disparada da tela: o erro sobe para quem clicou, sem estado gravado",
   "lib/mcp/tools/messages.ts": "ferramenta MCP: o erro sobe ao cliente; o token da org parada já é recusado antes",
   "lib/mcp/tools/start-conversation.ts": "ferramenta MCP: o erro sobe ao cliente; o token da org parada já é recusado antes",
+  "lib/followup/c01-mensagem-agendada.ts":
+    "mensagem com hora marcada: o 403 vira nao_enviado:org_suspended na linha e não sai atrasada depois da reativação; o agendador já pula a org parada antes (org_nao_operante)",
 };
 
 const PORTA = "app/api/v1/messages/_handler.ts";
