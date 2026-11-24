@@ -92,7 +92,8 @@ export interface RetornoDoCartao {
 }
 
 const SO_DIA = /^\d{4}-\d{2}-\d{2}$/;
-const HORA_EM_BRASILIA = new Intl.DateTimeFormat("pt-BR", {
+// `HH:mm` como dado (não texto de tela): locale neutro, como `dataEmBrasilia`.
+const HORA_EM_BRASILIA = new Intl.DateTimeFormat("en-CA", {
   timeZone: FUSO_C01,
   hour: "2-digit",
   minute: "2-digit",
