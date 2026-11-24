@@ -5824,5 +5824,6 @@
   "Erro ao carregar.": "加载失败。",
   "A mensagem está sendo enviada agora. Atualize em instantes para ver o resultado.": "消息正在发送，请稍后刷新查看结果。",
   "Esta mensagem já saiu ou já foi cancelada.": "此消息已发送或已取消。",
-  "o atendimento da empresa estava parado": "公司的服务当时已暂停"
+  "o atendimento da empresa estava parado": "公司的服务当时已暂停",
+  "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo": "发送已中断，可能已经发出；再次发送前请先查看对话"
 }

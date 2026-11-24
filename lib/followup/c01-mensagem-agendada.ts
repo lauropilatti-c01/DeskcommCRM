@@ -30,6 +30,8 @@ export const ANTECEDENCIA_MINIMA_MS = 60_000;
 export const ANTECEDENCIA_MAXIMA_MS = 30 * 24 * 3_600_000;
 /** A régua da fronteira do atendimento: `claimed` (assumida por pessoa) continua aberta. */
 const ENCERRADOS = ["closed", "resolved", "archived"];
+/** Os mesmos de `sendMessageHandler`, que devolve a mensagem existente sem reenviar só nestes. */
+const ESTADOS_FINAIS_DA_MENSAGEM = ["sent", "delivered", "read", "failed"];
 
 export const agendadaSchema = z
   .object({
@@ -142,6 +144,8 @@ export function situacaoDaAgendada(
   if (l.msg_status === "failed") return { situacao: "nao_enviada", motivo: "envio_recusado" };
   if (l.last_error === "org_nao_operante")
     return { situacao: "nao_enviada", motivo: "org_suspended" };
+  if (l.last_error === "nao_enviado:entrega_indeterminada")
+    return { situacao: "sem_confirmacao", motivo: "entrega_indeterminada" };
   if (l.last_error?.startsWith("nao_enviado:"))
     return { situacao: "nao_enviada", motivo: l.last_error.slice("nao_enviado:".length) };
   // Sem desfecho gravado e o cliente escreveu: não vai sair (o envio confere de novo e cancela).
@@ -370,6 +374,36 @@ export async function cancelarMensagemC01(
   return r.ocupado ? "ocupado" : r.resultado;
 }
 
+/**
+ * (N6b) O cliente escreveu: a agendada sai da frente já, e não só no horário dela (até lá ela
+ * segurava os fluxos e a vaga de retorno do contato). Chamado pela entrada (`reactivity.handler.ts`);
+ * a mesma regra do envio: mensagem do cliente depois da que estava na tela ao agendar, em
+ * milissegundos como o JS grava. Linha cujo envio já começou não se toca. Trava ocupada: o envio decide.
+ */
+export async function cancelarAgendadasPorRespostaC01(
+  pool: pg.Pool,
+  org: string,
+  contact: string,
+): Promise<number> {
+  const r = await comTravaDeEfeito(pool, `callback:${org}:${contact}`, async (trava) => {
+    const { rowCount } = await trava.db.query(
+      `/* c01:agendada:cliente-respondeu */ update cron_jobs j
+          set enabled = false, cancelled_at = now(), cancel_reason = 'lead_respondeu', updated_at = now()
+         from conversations cv
+        where j.organization_id = $1 and j.contact_id = $2 and j.kind = 'at' and j.job_kind = 'followup_turn'
+          and j.payload->>'source' = '${ORIGEM_AGENDADA}' and j.cancelled_at is null and (j.enabled or j.last_error is null)
+          and cv.organization_id = j.organization_id and cv.contact_id = j.contact_id
+          and cv.id::text = j.payload->'c01_agendada'->>'conversation_id' and cv.last_inbound_at is not null
+          and (j.payload->'c01_agendada'->>'ultima_do_lead' is null
+               or date_trunc('milliseconds', cv.last_inbound_at) > (j.payload->'c01_agendada'->>'ultima_do_lead')::timestamptz)
+          and not exists (select 1 from messages m where m.organization_id = j.organization_id and m.id = j.id)`,
+      [org, contact],
+    );
+    return rowCount ?? 0;
+  });
+  return r.ocupado ? 0 : r.resultado;
+}
+
 export interface ItemDaLista {
   id: string;
   para: string;
@@ -450,6 +484,8 @@ export interface RetratoNoEnvio {
   autor_papel: string | null;
   autor_ativo: boolean | null;
   modo: string | null;
+  /** A mensagem com o mesmo id, se o envio já começou numa tentativa anterior. */
+  msg_status: string | null;
 }
 
 export type DecisaoNoEnvio =
@@ -472,6 +508,9 @@ export function decidirNoEnvio(
     r.last_error?.startsWith("nao_enviado:")
   )
     return { tipo: "nada" };
+  // Uma tentativa anterior caiu depois de gravar a mensagem: o envio retransmitiria com o mesmo id.
+  if (r.msg_status && !ESTADOS_FINAIS_DA_MENSAGEM.includes(r.msg_status))
+    return { tipo: "nao_enviar", motivo: "entrega_indeterminada" };
   const a = agendadaSchema.safeParse(r.agendada).data;
   if (!a || a.id !== jobAgendadaId) return { tipo: "nao_enviar", motivo: "pedido_invalido" };
   if (!r.conversa_id || r.conversa_id !== a.conversation_id)
@@ -510,9 +549,11 @@ export async function lerRetratoNoEnvio(
     `/* c01:agendada:no-envio */ select j.cancelled_at, j.last_error, j.payload->'c01_agendada' as agendada,
        cv.id as conversa_id, cv.status, cv.assigned_to_user_id, cv.last_inbound_at, cs.provider,
        c.is_blocked, c.is_anonymized, c.is_merged_into, coalesce(c.is_personal, false) as is_personal,
-       u.role as autor_papel, (u.user_id is not null) as autor_ativo, o.settings->>'visibility_mode' as modo
+       u.role as autor_papel, (u.user_id is not null) as autor_ativo, o.settings->>'visibility_mode' as modo,
+       m.status as msg_status
      from cron_jobs j
      join organizations o on o.id = j.organization_id
+     left join messages m on m.organization_id = j.organization_id and m.id = j.id
      left join conversations cv on cv.organization_id = j.organization_id and cv.contact_id = j.contact_id
        and cv.id::text = j.payload->'c01_agendada'->>'conversation_id'
      left join contacts c on c.organization_id = cv.organization_id and c.id = cv.contact_id

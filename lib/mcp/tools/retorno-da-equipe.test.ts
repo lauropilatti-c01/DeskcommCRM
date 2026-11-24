@@ -364,6 +364,15 @@ describe("crm_agendar_retorno_da_equipe: o pedido", () => {
     expect(cron).toEqual([]);
   });
 
+  it("mensagem com hora marcada pela tela não é chamada de retorno da Marina (revisão c01.38, N6a)", async () => {
+    lista.mockResolvedValue({ ok: true, retornos: [{ ...doMarina("agendada"), origem: "c01_agendada" }] });
+    const r: any = await agendar.handler(pedido(), ctx(banco()));
+    expect(r.recusa).toBe("mensagem_agendada");
+    expect(r.mensagem).toContain("mensagem agendada pela equipe");
+    expect(r.mensagem).not.toContain("Marina");
+    expect(agenda).not.toHaveBeenCalled();
+  });
+
   it("retorno marcado pela própria Marina não é trocado", async () => {
     lista.mockResolvedValue({ ok: true, retornos: [doMarina()] });
     expect(((await agendar.handler(pedido({ substituir: true }), ctx(banco()))) as any).recusa).toBe("retorno_da_marina");

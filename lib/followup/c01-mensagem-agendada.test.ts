@@ -17,6 +17,7 @@ vi.mock("@/lib/agent-engine/db/trava-de-efeito", () => ({
 
 import {
   agendarMensagemC01,
+  cancelarAgendadasPorRespostaC01,
   cancelarMensagemC01,
   conferirHorario,
   executarAgendadaC01,
@@ -121,6 +122,7 @@ function bancoFalso() {
             last_inbound_at: cv?.last_inbound_at ?? null, provider: cv?.provider ?? null,
             is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false,
             autor_papel: papel, autor_ativo: papel !== null, modo,
+            msg_status: mensagens.get(c.id)?.status ?? null,
           }],
         };
       }
@@ -128,6 +130,18 @@ function bancoFalso() {
         const c = crons.get(p[2]);
         if (c && c.contact_id === p[1] && !c.cancelled_at) Object.assign(c, { enabled: false, last_error: p[3] });
         return { rowCount: c ? 1 : 0, rows: [] };
+      }
+      case "cliente-respondeu": {
+        let n = 0;
+        for (const c of crons.values()) {
+          const a = c.payload.c01_agendada;
+          const cv = a && conversas.get(a.conversation_id);
+          if (c.contact_id !== p[1] || !nossa(c) || c.cancelled_at || !(c.enabled || c.last_error === null) || mensagens.has(c.id)) continue;
+          if (!cv?.last_inbound_at || (a.ultima_do_lead !== null && +cv.last_inbound_at <= Date.parse(a.ultima_do_lead))) continue;
+          Object.assign(c, { enabled: false, cancelled_at: new Date(), cancel_reason: "lead_respondeu" });
+          n++;
+        }
+        return { rowCount: n, rows: [] };
       }
       default:
         throw new Error(`consulta sem marca: ${sql.slice(0, 60)}`);
@@ -361,5 +375,42 @@ describe("no horário", () => {
     travaOcupada = true;
     await expect(disparar(a.id, at("2026-11-24T20:10:00Z"))).rejects.toThrow("c01_agendada_trava_ocupada");
     expect(enviadas).toHaveLength(0);
+  });
+});
+
+describe("revisão c01.38", () => {
+  it("N4: o worker caiu com a mensagem já gravada; na repetição nada sai de novo e fica sem confirmação", async () => {
+    const a = await agendar();
+    if (!a.ok) throw new Error("devia ter agendado");
+    const caiu = new Error("worker caiu no meio do envio");
+    const enviarECair: EnviarAgendada = async (input) => {
+      db.mensagens.set(input.id, { status: "sending", sent_at: null });
+      throw caiu;
+    };
+    await expect(disparar(a.id, at("2026-11-24T20:10:00Z"), { enviar: enviarECair })).rejects.toBe(caiu);
+    expect(await disparar(a.id, at("2026-11-24T20:11:00Z"))).toBe("nao_enviado");
+    expect(enviadas).toHaveLength(0);
+    expect(db.crons.get(a.id)!.last_error).toBe("nao_enviado:entrega_indeterminada");
+    const lista = await listarMensagensC01(db.pool, { organizationId: ORG, conversationId: CONV_A, agora: at("2026-11-24T20:12:00Z") });
+    expect(lista!.itens[0]).toMatchObject({ situacao: "sem_confirmacao", motivo: "entrega_indeterminada" });
+    // Se o canal confirmar depois, a tela mostra enviada.
+    db.mensagens.set(a.id, { status: "sent", sent_at: at("2026-11-24T20:10:05Z") });
+    const depois = await listarMensagensC01(db.pool, { organizationId: ORG, conversationId: CONV_A, agora: at("2026-11-24T20:13:00Z") });
+    expect(depois!.itens[0]).toMatchObject({ situacao: "enviada" });
+  });
+
+  it("N6b: o cliente escreveu e a agendada sai da frente já, sem esperar o horário", async () => {
+    const a = await agendar();
+    const b = await agendar({ conversationId: CONV_B, chave: "88888888-8888-4888-8888-888888888888" });
+    if (!a.ok || !b.ok) throw new Error("devia ter agendado");
+    // Mesma última mensagem que estava na tela ao agendar: nada muda.
+    expect(await cancelarAgendadasPorRespostaC01(db.pool, ORG, CONTATO_A)).toBe(0);
+    db.conversas.get(CONV_A)!.last_inbound_at = at("2026-11-24T20:05:00Z");
+    expect(await cancelarAgendadasPorRespostaC01(db.pool, ORG, CONTATO_A)).toBe(1);
+    expect(db.crons.get(a.id)).toMatchObject({ enabled: false, cancel_reason: "lead_respondeu" });
+    expect(db.crons.get(b.id)!.enabled).toBe(true); // outro contato
+    expect(chaves.at(-1)).toBe(`callback:${ORG}:${CONTATO_A}`);
+    // A vaga do contato fica livre para outro agendamento.
+    expect(await agendar({ chave: "99999999-9999-4999-8999-999999999999" })).toMatchObject({ ok: true });
   });
 });

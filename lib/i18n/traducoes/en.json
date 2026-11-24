@@ -9334,5 +9334,6 @@
   "Erro ao carregar.": "Failed to load.",
   "A mensagem está sendo enviada agora. Atualize em instantes para ver o resultado.": "The message is being sent now. Refresh shortly to see the result.",
   "Esta mensagem já saiu ou já foi cancelada.": "This message was already sent or cancelled.",
-  "o atendimento da empresa estava parado": "the company's service was paused"
+  "o atendimento da empresa estava parado": "the company's service was paused",
+  "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo": "the send was interrupted and may have gone out; check the conversation before sending again"
 }

@@ -9,6 +9,8 @@ import { aplicarTextoNosFollowups, textoDoPayloadInbound } from "@/lib/followup/
 import { canalDoEventoDesativado } from "@/lib/channels/desativado";
 import { applyReactivityEvent, createSupabaseReactivityClient } from "@/lib/followup/reactivity";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
+import { cancelarAgendadasPorRespostaC01 } from "@/lib/followup/c01-mensagem-agendada"; // (C01, c01.38)
 
 export const FOLLOWUP_REACTIVITY_HANDLER_KEY = "followup-reactivity.v1";
 
@@ -40,6 +42,12 @@ export const followupReactivityHandler: EventHandler = {
             contactId,
             texto: textoDoPayloadInbound(row.payload) || null,
           });
+          // (C01, c01.38) O cliente escreveu: a mensagem agendada pela equipe libera o contato já.
+          try {
+            await cancelarAgendadasPorRespostaC01(getRequestPool(), row.organization_id, contactId);
+          } catch {
+            // Não segura o fluxo: o envio confere de novo no horário e cancela do mesmo jeito.
+          }
         }
       }
       return {
