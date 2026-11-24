@@ -161,6 +161,32 @@ export interface FatosC01CP {
   passo: "text" | "template" | "fim" | "outro";
   /** Toques já tentados por esta inscrição, em ordem, fora o passo atual. */
   toques: ToqueC01CP[];
+  /** Posição do passo atual entre as mensagens do fluxo (1 = primeira); null fora de um caminho linear. */
+  posicao: number | null;
+}
+
+/**
+ * O número do toque vem do grafo, não da contagem de tentativas: um toque pulado sem registro
+ * (veto antes do envio) faria o 2º passo valer como 1º e sair 40 min depois, em vez do dia seguinte.
+ */
+export function posicaoDoToqueC01CP(nodesRaw: unknown, edgesRaw: unknown, nodeId: unknown): number | null {
+  const nodes = (Array.isArray(nodesRaw) ? nodesRaw : []) as Array<{ id?: unknown; type?: unknown }>;
+  const edges = (Array.isArray(edgesRaw) ? edgesRaw : []) as Array<{ source?: unknown; target?: unknown }>;
+  const tipo = new Map(nodes.map((n) => [n.id, n.type]));
+  const vistos = new Set<unknown>();
+  let atual = nodes.find((n) => n.type === "trigger")?.id;
+  let posicao = 0;
+  while (atual !== undefined && !vistos.has(atual)) {
+    vistos.add(atual);
+    if (tipo.get(atual) === "action") {
+      posicao++;
+      if (atual === nodeId) return posicao;
+    }
+    const saidas = edges.filter((e) => e.source === atual);
+    if (saidas.length !== 1) return null; // só caminho linear: bifurcação não tem posição confiável
+    atual = saidas[0]!.target;
+  }
+  return null;
 }
 
 export type EtapaC01CP =
@@ -209,6 +235,7 @@ export function avaliarC01CP(f: FatosC01CP, now: Date): EtapaC01CP {
   if (f.toques.some((t) => !t.confirmado || !Number.isFinite(ms(t.enviadoEm))))
     return cancelar("toque_anterior_sem_confirmacao");
   const n = f.toques.length + 1;
+  if (f.posicao !== n) return cancelar("toque_fora_de_ordem");
   const vence = vencimento(f, n);
   if (vence === null) return { kind: "complete", reason: `${f.tipo}_concluido` };
   const permitido = proximoHorarioPermitidoC01CP(Math.max(vence, agora));
