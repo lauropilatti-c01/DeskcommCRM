@@ -3,6 +3,7 @@
 import { useLocaleDeData } from "@/hooks/i18n/useLocaleDeData";
 
 import type { Locale } from "date-fns";
+import type { ReactNode } from "react";
 import { format, formatDistanceToNowStrict } from "date-fns";
 import { useT } from "@/hooks/i18n/useT";
 import { Check, Robot, Sparkle } from "@/lib/ui/icons";
@@ -88,6 +89,8 @@ interface Props {
    * QueryClient set". Quem faz o `POST .../usable-for-rag` é a lista.
    */
   onAlternarExemplo?: (id: string, enabled: boolean) => void;
+  /** C01: linha extra do cartão no quadro da Inbox (etapa e retorno). Texto, sem controle. */
+  c01Rodape?: ReactNode;
 }
 
 /**
@@ -164,6 +167,7 @@ export function ConversationListItem({
   selecionado = false,
   onAlternarSelecao,
   onAlternarExemplo,
+  c01Rodape,
 }: Props) {
   const localeDaData = useLocaleDeData();
   const t = useT();
@@ -507,6 +511,7 @@ export function ConversationListItem({
             )}
           </div>
         )}
+        {c01Rodape}
       </div>
       </button>
       {/*

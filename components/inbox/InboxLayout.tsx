@@ -19,7 +19,8 @@ import {
   type ConversationWithContact,
 } from "@/hooks/inbox/useConversationsRealtime";
 import { useConversation, isNotFound } from "@/hooks/inbox/useConversation";
-import { ConversationList } from "./ConversationList";
+// C01: a lista ganha a opção de quadro, com as mesmas props (c01-QuadroDaInbox.tsx).
+import { C01ListaOuQuadro } from "./c01-QuadroDaInbox";
 import { BarraDeAcoesEmLote } from "./BarraDeAcoesEmLote";
 import { InboxFilters, type InboxFiltersValue, type InboxTab } from "./InboxFilters";
 import { ChatThread } from "./ChatThread";
@@ -766,7 +767,7 @@ export function InboxLayout({
           />
         )}
         <div className="min-h-0 flex-1 overflow-hidden">
-          <ConversationList
+          <C01ListaOuQuadro
             listQuery={listQ}
             filters={filters}
             selectedId={selectedId}

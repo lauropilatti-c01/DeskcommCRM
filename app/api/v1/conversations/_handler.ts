@@ -20,6 +20,7 @@ import type { Conversation } from "@/lib/types/messaging";
 import { normalizarTermoDeBusca } from "@/lib/inbox/termo-de-busca";
 import { ORDEM_DA_ESPERA, ehAFila } from "@/lib/inbox/comando-da-conversa";
 import { aplicarMarcadores } from "@/lib/inbox/marcador-da-conversa";
+import { comSinaisDoQuadro } from "@/lib/inbox/c01-quadro-sinais";
 
 /**
  * Prepara o termo digitado para viajar dentro de um `or=` do PostgREST.
@@ -506,7 +507,9 @@ export async function listConversationsHandler(
       ? encodeCursor({ sort: (last[sortCol] as string | null) ?? null, id: last.id })
       : null;
 
-  return { conversations: page, cursor, has_more: hasMore };
+  // C01: etapa do negócio, retornos e acompanhamento para o quadro da Inbox, em lote (lib/inbox/c01-quadro-sinais.ts).
+  const conversations = inbox ? await comSinaisDoQuadro(supabase, ctx.organization_id, page) : page;
+  return { conversations, cursor, has_more: hasMore };
 }
 
 // ---------------------------------------------------------------------------
