@@ -20,6 +20,7 @@ import { adiamentoPorRitmo } from "@/lib/followup/ritmo-do-texto-fixo";
 import type { EnrollmentRow } from "@/lib/followup/node-handlers";
 import { completeTurnForEnrollment, type TurnBridgeAdminClient } from "@/lib/followup/turn-bridge";
 import { logger } from "@/lib/logger";
+import { donaNoComandoC01 } from "@/lib/followup/c01-controle-pagamento-runtime";
 import { classificarMidiaComLegenda } from "@/lib/messaging/media/midia-com-legenda";
 import { lerPoliticaDeVideoSupabase, legendaDoVideoValida, IDENTIDADE_DA_LEGENDA_DO_VIDEO } from "@/lib/agent-engine/agent/videos-nativos";
 import { recusaDeMidiaForaDaJanela } from "@/lib/messaging/media/recusa-de-midia-fora-da-janela";
@@ -166,12 +167,20 @@ export async function enviarTextoFixoPendente(
       // Bloqueio definitivo → o follow-up NÃO sai e o job vira `done`. Erro de
       // leitura → job volta pra `pending` (pode ser transitório) — fail-closed:
       // não envia sem confirmar.
-      const elegib = await decidirElegibilidadeDaConversaViaSupabase(admin, {
+      const leituraDaElegibilidade = {
         organizationId: job.organization_id as string,
         conversationId,
         agora: new Date(),
         ttlMs: ttlDaAutorizacaoMs(process.env),
-      });
+      };
+      let elegib = await decidirElegibilidadeDaConversaViaSupabase(admin, leituraDaElegibilidade);
+      // (C01, c01.38) Controle/Pagamento da dona atual: as travas de pessoa no comando não valem para ela.
+      if (
+        elegib !== null && !elegib.permite &&
+        (elegib.motivo === "conversa_silenciada" || elegib.motivo === "conversa_de_humano") &&
+        (await donaNoComandoC01(getRequestPool(), { organizationId: job.organization_id as string, enrollmentId }))
+      )
+        elegib = await decidirElegibilidadeDaConversaViaSupabase(admin, { ...leituraDaElegibilidade, liberarPessoaNoComandoC01: true });
       if (elegib !== null && !elegib.permite) {
         logger.info("[followup] texto fixo não enviado — conversa não elegível para IA", {
           organization_id: job.organization_id,

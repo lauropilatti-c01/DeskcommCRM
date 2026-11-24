@@ -8,7 +8,8 @@ import {
 /** Extensão C01, opt-in no grafo JSON existente; ausência conserva o legado. */
 export const c01AcompanhamentoSchema = z.strictObject({
   version: z.literal(1),
-  kind: z.enum(["cronograma", "oferta", "video_curso", "conversa"]),
+  // (C01, c01.38) controle/pagamento: ligados pela vendedora na conversa (`c01-controle-pagamento.ts`).
+  kind: z.enum(["cronograma", "oferta", "video_curso", "conversa", "controle", "pagamento"]),
   activated_at: z.string().datetime().nullable(),
   /** Parâmetros candidatos, sem autorização de ativação implícita. */
   cronograma_timing: z

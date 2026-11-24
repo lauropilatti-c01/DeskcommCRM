@@ -12,6 +12,8 @@ import { comTravaDeEfeito, type TravaDeEfeito } from "@/lib/agent-engine/db/trav
 import { configOrigemC01 } from "./c01-origem";
 import { vincularEsperaFinanceiraC01, EsperaFinanceiraC01Error, BloqueioFinanceiroC01Error } from "./c01-financeiro-espera";
 import { lerFatosAcompanhamentoC01 } from "./c01-acompanhamento-fatos";
+import { ehTipoC01CP } from "./c01-controle-pagamento";
+import { decidirC01CP } from "./c01-controle-pagamento-runtime";
 import {
   avaliarAcompanhamento,
   c01AcompanhamentoSchema,
@@ -63,6 +65,9 @@ export async function decidirAcompanhamentoC01(
   now: Date,
   fonte?: FonteAcompanhamento,
 ): Promise<DecisaoAcompanhamento> {
+  // (C01, c01.38) Controle/Pagamento: regra própria, sem a origem comercial. Sob a trava, lê pela mesma conexão.
+  if (ehTipoC01CP(config.kind))
+    return decidirC01CP(config, scope, now, { db: envio.getStore()?.lock.db ?? getRequestPool(), signal: envio.getStore()?.lock.signal });
   if (!config.activated_at) return { kind: "blocked", reason: "ativacao_pendente" };
   let facts = await (fonte ? fonte(scope) : fonteAplicada(scope, now));
   if (!facts) return { kind: "blocked", reason: "integracao_aplicada_indisponivel" };
@@ -120,6 +125,8 @@ export async function comEnvioAcompanhamentoC01<T>(
     .maybeSingle();
   if (versionError || !version) throw new Error("c01_versao_indisponivel");
   if (version.graph?.settings?.c01_acompanhamento === undefined) return action();
+  // (C01, c01.38) Controle/Pagamento: a mesma trava do contato, sem depender da configuração da origem comercial.
+  if (ehTipoC01CP(version.graph.settings.c01_acompanhamento.kind)) return comTravaDoContato(context, organizationId, action);
   // OFF/configuração ausente falha antes de abrir pool ou chamar fornecedor.
   const cfg = configOrigemC01();
   if (!cfg?.enabled) {
@@ -257,6 +264,7 @@ export async function assertAcompanhamentoC01Supabase(
     throw new BloqueioFinanceiroC01Error(decision.reason);
   if (decision.kind !== "send")
     refuse("reason" in decision ? decision.reason : "envio_nao_autorizado");
+  if (ehTipoC01CP(config.data.kind)) return;
   const sourceConfig = configOrigemC01();
   let continuation = false;
   if (config.data.kind === "oferta" && sourceConfig?.continuation?.enabled && !sourceConfig.offerTemplates?.enabled) {
