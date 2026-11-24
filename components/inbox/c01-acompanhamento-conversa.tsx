@@ -69,6 +69,8 @@ const MOTIVOS = {
   atendimento_mudou: "o atendimento mudou antes do horário",
   atendimento_interrompido: "o atendimento foi interrompido antes do horário",
   org_suspended: "o atendimento da empresa estava parado",
+  entrega_indeterminada:
+    "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo",
 } satisfies Record<string, string>;
 
 /** Brasília sem horário de verão (a mesma conta do servidor): { data, hora } de um instante. */

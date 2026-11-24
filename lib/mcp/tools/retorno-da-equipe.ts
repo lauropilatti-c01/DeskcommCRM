@@ -12,6 +12,7 @@ import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
 import { pessoaDaChave } from "@/lib/comercial-operacoes/consultas";
 import { veAConversa } from "@/lib/escalacao/caso-para-atendente.handler";
+import { ORIGEM_AGENDADA } from "@/lib/followup/c01-mensagem-agendada";
 import { JANELA_RETORNO_C01 } from "@/lib/followup/c01-retorno";
 import {
   ESCOPO_RETORNO_DA_EQUIPE,
@@ -301,6 +302,9 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
     const existente = await retornoVivo(ctx, conversa.contactId);
     let doExistente: PedidoDaEquipe | null = null;
     if (existente) {
+      // (C01, c01.38) A mensagem com hora marcada mora no mesmo lugar, mas é da equipe, pela tela.
+      if (existente.origem === ORIGEM_AGENDADA)
+        return nada("mensagem_agendada", `Este contato já tem uma mensagem agendada pela equipe para ${emBrasilia(existente.quando)}, no painel Acompanhamento da conversa. Cancele ou reprograme por lá antes de pedir este retorno. Nada foi agendado.`);
       if (existente.origem !== ORIGEM_EQUIPE)
         return nada("retorno_da_marina", `Este contato já tem um retorno marcado pela própria Marina para ${emBrasilia(existente.quando)}. Nada foi agendado.`);
       const { rows } = await getRequestPool().query<LinhaDoPedido>(

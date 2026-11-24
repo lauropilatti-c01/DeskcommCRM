@@ -17046,6 +17046,7 @@ export const DICIONARIO: Traducoes = {
   "A mensagem está sendo enviada agora. Atualize em instantes para ver o resultado.": { es: "El mensaje se está enviando ahora. Actualiza en unos instantes para ver el resultado." },
   "Esta mensagem já saiu ou já foi cancelada.": { es: "Este mensaje ya salió o ya fue cancelado." },
   "o atendimento da empresa estava parado": { es: "la atención de la empresa estaba detenida" },
+  "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo": { es: "el envío se interrumpió y puede haber salido; revisa la conversación antes de enviar de nuevo" },
 };
 
 /**
