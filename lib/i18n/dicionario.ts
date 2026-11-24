@@ -8166,6 +8166,9 @@ export const DICIONARIO: Traducoes = {
   "Última mensagem do cliente": { es: "Último mensaje del cliente" },
   "Desde quando o cliente espera resposta": { es: "Desde cuándo el cliente espera respuesta" },
   "Aguardando nossa resposta": { es: "Esperando nuestra respuesta" },
+  "IA pediu ajuda": { es: "La IA pidió ayuda" },
+  "Pedidos da IA": { es: "Pedidos de la IA" },
+  "Abrir pedido": { es: "Abrir pedido" },
   Arquivada: { es: "Archivada" },
   "Aguardando o cliente": { es: "Esperando al cliente" },
 

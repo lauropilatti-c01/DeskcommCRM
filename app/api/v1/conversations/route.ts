@@ -7,7 +7,8 @@ import { type NextRequest } from "next/server";
 import { ApiError } from "@/lib/api/types";
 import { fail, ok } from "@/lib/api/wrappers";
 import { loadAuthUser } from "@/lib/auth/server";
-import { orgAtivaDaApi } from "@/lib/auth/require-role";
+import { roleAtLeast } from "@/lib/auth/types";
+import { orgAtivaDaApi, requireRole } from "@/lib/auth/require-role";
 import { traduzir } from "@/lib/i18n/dicionario";
 import { listConversationsQuerySchema } from "@/lib/schemas";
 import { createClient } from "@/lib/supabase/server";
@@ -88,6 +89,13 @@ export async function GET(req: NextRequest): Promise<Response> {
   }
 
   try {
+    // Mesma autorização do detalhe do pedido, inclusive MFA e organização da aba.
+    // O viewer pode ler sua Inbox sem pedir um recurso que seu perfil não tem.
+    const incluirPedidos = url.searchParams.get("pedidos_da_equipe") === "true";
+    const acessoCasos = incluirPedidos && roleAtLeast(activeOrg.role, "agent")
+      ? await requireRole("agent", { resource: "agent_cases", requestId })
+      : null;
+    const podeLerCasos = acessoCasos?.ok === true && acessoCasos.org.orgId === activeOrg.orgId;
     const { conversations, cursor, has_more } = await listConversationsHandler(
       supabase,
       {
@@ -97,6 +105,7 @@ export async function GET(req: NextRequest): Promise<Response> {
         idioma: authUser?.idioma,
       },
       qsParsed.data,
+      { podeLerCasos },
     );
     // O nome de quem atende entra AQUI, na borda HTTP, e não no handler: o
     // handler é compartilhado com as tools MCP, que já resolvem o nome por conta

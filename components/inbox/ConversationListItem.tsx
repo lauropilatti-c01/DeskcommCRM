@@ -223,9 +223,10 @@ export function ConversationListItem({
   });
   const isAi = comando.quem === "automatico";
   // C01: o cliente escreveu e ninguém respondeu; só uma resposta enviada apaga (abrir não).
+  const marinaPediuAjuda = Boolean(conversation.pedidos?.length);
   const aguarda = aguardaNossaResposta({
     last_inbound_at: conversation.last_inbound_at,
-    last_outbound_at: conversation.last_outbound_at,
+    ultimaRespostaHumana: conversation.respostas?.[0]?.sent_at,
     comAutomatico: isAi,
     encerrada: STATUS_ENCERRADOS.has(conversation.status),
     contatoFora: Boolean(c?.is_blocked) || Boolean(c?.is_anonymized),
@@ -273,6 +274,7 @@ export function ConversationListItem({
     : t("Usar como exemplo para a IA");
 
   const temSelos =
+    marinaPediuAjuda ||
     aguarda ||
     visibleTags.length > 0 ||
     exemploMarcado ||
@@ -442,6 +444,11 @@ export function ConversationListItem({
 
         {temSelos && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {marinaPediuAjuda && (
+              <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-medium">
+                {t("IA pediu ajuda")}
+              </Badge>
+            )}
             {aguarda && (
               <Badge
                 variant="warning"

@@ -195,6 +195,7 @@ export function useConversationsRealtime(
       if (filters.is_group !== undefined) qs.set("is_group", filters.is_group ? "true" : "false");
       if (pageParam) qs.set("cursor", pageParam);
       qs.set("limit", "50");
+      qs.set("pedidos_da_equipe", "true");
       try {
         return await apiClient.get<ListResponse>(`/api/v1/conversations?${qs.toString()}`);
       } catch (err) {

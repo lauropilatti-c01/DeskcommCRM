@@ -179,6 +179,7 @@ export async function listConversationsHandler(
   supabase: SB,
   ctx: HandlerCtx,
   q: ListConversationsQuery,
+  inbox?: { podeLerCasos: boolean },
 ): Promise<ListConversationsResult> {
   // Fila: ordena por TEMPO DE ESPERA — quem espera há mais tempo primeiro. A
   // régua é `awaiting_since` = a mensagem do cliente MAIS ANTIGA sem resposta
@@ -200,13 +201,49 @@ export async function listConversationsHandler(
   const ordem = isQueue ? ORDEM_DA_ESPERA.opcoes : ({ ascending: false, nullsFirst: false } as const);
   const asc = isQueue;
 
+  // Os dois embeds são LEFT. Uma conversa sem resposta/sem caso permanece na página.
+  const colunas = [
+    SELECT_COLS,
+    inbox && "respostas:messages!messages_conversation_id_fkey(sent_at)",
+    inbox?.podeLerCasos && "pedidos:agent_cases!agent_cases_conversation_id_fkey(id,title)",
+  ].filter(Boolean).join(",");
   let query = supabase
     .from("conversations")
-    .select(SELECT_COLS)
+    .select(colunas)
     .eq("organization_id", ctx.organization_id)
     .order(sortCol, ordem)
     .order("id", { ascending: asc })
     .limit(q.limit + 1);
+
+  if (inbox) {
+    query = query
+      .eq("respostas.organization_id", ctx.organization_id)
+      .eq("respostas.direction", "outbound")
+      .in("respostas.status", ["sent", "delivered", "read"])
+      .not("respostas.type", "in", "(reaction,system)")
+      .is("respostas.revoked_at", null)
+      .or("metadata->>historico_importado.is.null,metadata->>historico_importado.neq.true", {
+        referencedTable: "respostas",
+      })
+      // Celular via Business App tem origem atestada pelo canal; os demais ecos
+      // externos podem ser de integrações. Token pessoal exige atribuição explícita.
+      .or([
+        "sent_via.eq.user",
+        "and(sent_via.eq.crm,sent_by_user_id.not.is.null)",
+        "and(sent_via.eq.external_device,metadata->>from_business_app.eq.true)",
+        "and(sent_via.eq.system,sent_on_behalf_of_user_id.not.is.null)",
+      ].join(","), { referencedTable: "respostas" })
+      .is("respostas.metadata->>campaign_id", null)
+      .order("sent_at", { ascending: false, referencedTable: "respostas" })
+      .limit(1, { referencedTable: "respostas" });
+  }
+  if (inbox?.podeLerCasos) {
+    query = query
+      .eq("pedidos.organization_id", ctx.organization_id)
+      .eq("pedidos.status", "awaiting_human")
+      .order("opened_at", { ascending: true, referencedTable: "pedidos" })
+      .order("id", { ascending: true, referencedTable: "pedidos" });
+  }
 
   // Contato pessoal some da lista (spec 21, etapa 7 — critério 1): conversa cujo
   // contato é pessoal não aparece em nenhuma visão. ANTES de todo filtro
