@@ -8,6 +8,7 @@ import {
   donaLiberaC01CP,
   equipeDeveResposta,
   PARAMETROS_C01_CP,
+  posicaoDoToqueC01CP,
   proximoHorarioPermitidoC01CP,
   type EtapaC01CP,
   type FatosC01CP,
@@ -40,6 +41,8 @@ function fatos(over: Partial<FatosC01CP> = {}): FatosC01CP {
     ultimaDaEquipe: iso(at("16:50")),
     passo: "text",
     toques: [],
+    // Por padrão o passo atual é o do próximo toque; o teste do toque pulado muda isto.
+    posicao: (over.toques?.length ?? 0) + 1,
     ...over,
   };
 }
@@ -72,7 +75,7 @@ describe("Controle: horários", () => {
   it("toque que vence depois das 21h espera as 8h; o segundo vai para o dia seguinte a esse", () => {
     const f = fatos({ inicio: iso(at("20:40")), ultimaDoCliente: iso(at("20:30")), ultimaDaEquipe: iso(at("20:40")) });
     expect(avaliarC01CP(f, at("20:50"))).toMatchObject({ kind: "defer", until: iso(amanha("08:00")) });
-    const depois = fatos({ ...f, toques: [{ enviadoEm: iso(amanha("08:00")), confirmado: true, falhou: false }] });
+    const depois = fatos({ ...f, posicao: 2, toques: [{ enviadoEm: iso(amanha("08:00")), confirmado: true, falhou: false }] });
     expect(ate(avaliarC01CP(depois, amanha("09:00")))).toBe(new Date("2026-11-26T10:00:00-03:00").toISOString());
   });
 
@@ -181,9 +184,9 @@ describe("Pagamento: esperas do parâmetro", () => {
   const f = fatos({ tipo: "pagamento", inicio: iso(at("14:00")), ultimaDoCliente: iso(at("13:55")), ultimaDaEquipe: iso(at("14:00")) });
   it("primeiro toque depois de ligar; o seguinte, depois do anterior; depois conclui", () => {
     expect(ate(avaliarC01CP(f, at("14:00")))).toBe(new Date(+at("14:00") + e1! * 60_000).toISOString());
-    const um = fatos({ ...f, toques: [{ enviadoEm: iso(at("14:20")), confirmado: true, falhou: false }] });
+    const um = fatos({ ...f, posicao: 2, toques: [{ enviadoEm: iso(at("14:20")), confirmado: true, falhou: false }] });
     expect(ate(avaliarC01CP(um, at("14:30")))).toBe(new Date(+at("14:20") + e2! * 60_000).toISOString());
-    const todos = fatos({ ...um, toques: [...um.toques, { enviadoEm: iso(at("16:20")), confirmado: true, falhou: false }] });
+    const todos = fatos({ ...um, posicao: 3, toques: [...um.toques, { enviadoEm: iso(at("16:20")), confirmado: true, falhou: false }] });
     expect(avaliarC01CP(todos, at("17:00"))).toEqual({ kind: "complete", reason: "pagamento_concluido" });
   });
 });
@@ -237,5 +240,23 @@ describe("fluxo configurado", () => {
     expect(conferirFluxoC01CP("controle", [linha({ trigger_config: { kind: "manual" } })])).toMatchObject({ ok: false });
     expect(conferirFluxoC01CP("controle", [linha({ graph: graph({ nodes: [{ type: "trigger" }, { type: "action", config: { mode: "ai_message" } }, { type: "action", config: { mode: "text" } }] }) })])).toMatchObject({ ok: false });
     expect(conferirFluxoC01CP("controle", [linha({ graph: graph({ nodes: [{ type: "trigger" }, { type: "action", config: { mode: "text" } }] }) })])).toMatchObject({ ok: false });
+  });
+});
+
+describe("número do toque pela posição no fluxo (revisão N3)", () => {
+  const nodes = [{ id: "t", type: "trigger" }, { id: "a1", type: "action" }, { id: "a2", type: "action" }, { id: "f", type: "end" }];
+  const edges = [{ source: "t", target: "a1" }, { source: "a1", target: "a2" }, { source: "a2", target: "f" }];
+  it("posição segue as arestas a partir do gatilho, não a ordem da lista", () => {
+    expect(posicaoDoToqueC01CP(nodes, edges, "a1")).toBe(1);
+    expect(posicaoDoToqueC01CP([...nodes].reverse(), edges, "a2")).toBe(2);
+    expect(posicaoDoToqueC01CP(nodes, edges, "f")).toBeNull();
+    // Bifurcação ou ciclo: sem posição confiável.
+    expect(posicaoDoToqueC01CP(nodes, [...edges, { source: "a1", target: "f" }], "a2")).toBeNull();
+    expect(posicaoDoToqueC01CP(nodes, [{ source: "t", target: "a1" }, { source: "a1", target: "t" }], "a2")).toBeNull();
+  });
+  it("toque 1 pulado sem registro: o 2º passo não sai como se fosse o 1º", () => {
+    // No 2º passo, sem tentativa registrada do 1º, às 17h30 (40 min): antes saía o "dia seguinte" agora.
+    expect(decidir(fatos({ posicao: 2, toques: [] }), at("17:30"))).toEqual({ kind: "cancel", reason: "toque_fora_de_ordem" });
+    expect(decidir(fatos({ posicao: null }), at("17:30"))).toEqual({ kind: "cancel", reason: "toque_fora_de_ordem" });
   });
 });

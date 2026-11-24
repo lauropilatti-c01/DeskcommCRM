@@ -32,6 +32,7 @@ const iso = (s: string) => at(s).toISOString();
 const grafo = (kind: string, n: number) => ({
   settings: { c01_acompanhamento: { version: 1, kind, activated_at: "2026-11-24T12:00:00Z" } },
   nodes: [{ id: "t", type: "trigger" }, ...Array.from({ length: n }, (_, i) => ({ id: `a${i}`, type: "action", config: { mode: "text" } })), { id: "f", type: "end" }],
+  edges: ["t", ...Array.from({ length: n }, (_, i) => `a${i}`), "f"].slice(1).map((target, i, ts) => ({ source: i === 0 ? "t" : ts[i - 1], target })),
 });
 const FLUXOS = {
   controle: [{ id: PTR, name: "Controle", trigger_config: { kind: "manual", cancel_on_reply: true }, graph: grafo("controle", 2) }],
@@ -221,7 +222,7 @@ describe("decisão do motor", () => {
   const config = { version: 1 as const, kind: "controle" as const, activated_at: "2026-11-24T12:00:00Z" };
   const escopo = { organizationId: ORG, contactId: CONTATO, enrollmentId: ENR };
   const fatos = (over: Record<string, unknown> = {}) => ({
-    started_at: iso("16:50"), current_node_id: "a0", nodes: grafo("controle", 2).nodes,
+    started_at: iso("16:50"), current_node_id: "a0", nodes: grafo("controle", 2).nodes, edges: grafo("controle", 2).edges,
     conversa_status: "open", assignee_kind: "user", assigned_to_user_id: DONA, marca: marca(),
     last_inbound_at: iso("16:00"), ultima_da_equipe: iso("16:50"), ...contatoLivre,
     lead_id: "lead-1", lead_status: "open", produto_chave: "prod", ...over,

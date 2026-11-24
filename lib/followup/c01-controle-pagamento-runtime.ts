@@ -26,6 +26,7 @@ import {
   equipeDeveResposta,
   lerMarcaC01CP,
   PARAMETROS_C01_CP,
+  posicaoDoToqueC01CP,
   restricaoDoContatoC01CP,
   type CompraC01CP,
   type ContatoC01CP,
@@ -56,7 +57,7 @@ export async function lerFatosC01CP(
 ): Promise<(FatosC01CP & { negocio: { leadId: string; status: string | null; produtoChave: string | null } | null }) | null> {
   const row = (
     await db.query(
-      `/* c01:controle-pagamento:fatos */ select e.started_at, e.current_node_id, v.graph->'nodes' as nodes,
+      `/* c01:controle-pagamento:fatos */ select e.started_at, e.current_node_id, v.graph->'nodes' as nodes, v.graph->'edges' as edges,
          cv.status as conversa_status, cv.assignee_kind, cv.assigned_to_user_id, cv.metadata->$4 as marca,
          cv.last_inbound_at, ${ULTIMA_DA_EQUIPE} as ultima_da_equipe, ${CONTATO},
          l.id as lead_id, l.status as lead_status, l.custom_fields->>'produto_chave' as produto_chave
@@ -103,6 +104,7 @@ export async function lerFatosC01CP(
     ultimaDaEquipe: iso(row.ultima_da_equipe),
     passo,
     toques: toques.map((t) => ({ enviadoEm: iso(t.enviado_em), confirmado: t.confirmado === true, falhou: t.falhou === true })),
+    posicao: posicaoDoToqueC01CP(row.nodes, row.edges, row.current_node_id),
     negocio:
       typeof row.lead_id === "string"
         ? {
