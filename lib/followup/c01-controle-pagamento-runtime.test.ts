@@ -195,6 +195,13 @@ describe("rearmar o Controle", () => {
     expect(enroll).not.toHaveBeenCalled();
   });
 
+  it("conversa encerrada logo depois da resposta: não abre ciclo (não reabre a conversa)", async () => {
+    const b = banco({ conversa: { controle: marca(), vivas: vivo, last_inbound_at: iso("18:00"), status: "closed" } });
+    expect(await rearmar(b.db)).toBe("nada");
+    expect(enroll).not.toHaveBeenCalled();
+    expect(b.de("cancelar")).toHaveLength(0);
+  });
+
   it("vaga ocupada por outro fluxo: não rearma", async () => {
     enroll.mockResolvedValue({ ok: false, code: "conflict", status: 409, message: "x" });
     const b = banco({ conversa: { controle: marca(), last_inbound_at: iso("18:00") } });

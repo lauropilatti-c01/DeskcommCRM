@@ -436,6 +436,8 @@ export async function rearmarControleC01(
   const { organizationId, conversationId, userId, now } = input;
   const conv = await lerConversa(db, organizationId, conversationId);
   if (!conv || !deveRearmarControle(conv.controle, conv, userId)) return "nada";
+  // Encerrada (inclusive logo depois desta resposta): o ciclo novo reabriria a conversa pela fronteira.
+  if (["closed", "resolved", "archived"].includes(String(conv.status))) return "nada";
   const marca = conv.controle!;
   const fluxo = await localizarFluxoC01CP(db, organizationId, "controle");
   if (!fluxo.ok) return "fluxo_indisponivel";

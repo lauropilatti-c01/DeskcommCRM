@@ -168,6 +168,8 @@ function adaptadorSupabase(admin: SupabaseClient, trava?: TravaDeEfeito): Retorn
       if (erro) throw new Error(`retorno_query_failed: ${erro.message}`);
       if (!atual) return null;
       const linha = atual as unknown as LinhaDeCron;
+      // (C01, c01.38) A mensagem com hora marcada da vendedora não se reagenda por aqui: só pela tela dela.
+      if (linha.payload?.source === "c01_agendada") return null;
       const esperada = conversaDoPedido(input.payload);
       if (esperada && linha.payload?.conversation_id !== esperada) return null;
       // (C01, -c01.34) Só substitui o pedido que a pessoa viu na prévia; outro no meio vence.

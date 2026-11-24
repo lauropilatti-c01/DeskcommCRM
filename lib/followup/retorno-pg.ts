@@ -114,6 +114,8 @@ function adaptadorPg(db: Pick<pg.Pool, "query">): RetornoDb {
             and kind = 'at' and job_kind = 'followup_turn' and enabled = true
             and cancelled_at is null and next_run_at = $6
             and (payload->>'promised_at') is not distinct from $7::text
+            -- (C01, c01.38) A mensagem com hora marcada da vendedora não se reagenda por aqui: só pela tela dela.
+            and coalesce(payload->>'source', '') <> 'c01_agendada'
           returning ${COLUNAS}`,
         [orgId, anterior.id, anterior.contactId, input.quando, input.payload,
           anterior.quando, anterior.prometidoPara],
