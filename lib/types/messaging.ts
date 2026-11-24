@@ -2,6 +2,7 @@
  * Shapes canônicos das tabelas conversations e messages (Spec 03).
  * Espelha o schema do Postgres — atualizar aqui quando a migration mudar.
  */
+import type { SinaisDoNegocio } from "@/lib/inbox/c01-quadro";
 
 export interface Conversation {
   id: string;
@@ -39,6 +40,8 @@ export interface Conversation {
   /** Projeções opcionais da Inbox. Resposta humana mais recente e pedidos visíveis em aberto. */
   respostas?: { sent_at: string }[];
   pedidos?: { id: string; title: string }[];
+  /** C01: etapa do negócio, retornos e acompanhamento para o quadro da Inbox (`lib/inbox/c01-quadro-sinais.ts`). */
+  c01_quadro?: SinaisDoNegocio;
   last_message_at: string | null;
   last_message_preview: string | null;
   unread_count_for_assignee: number;
