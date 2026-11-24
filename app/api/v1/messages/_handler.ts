@@ -2,6 +2,7 @@ import { EsperaFinanceiraC01Error, BloqueioFinanceiroC01Error } from "@/lib/foll
 import { RetornoC01CanceladoError, RetornoDaEquipeBarradoError } from "@/lib/followup/c01-retorno-cancelado";
 import { registrarTentativaEnvioC01, assertAcompanhamentoC01Supabase, comEnvioAcompanhamentoC01, conexaoDoAcompanhamentoC01 } from "@/lib/followup/c01-acompanhamento-runtime";
 import { assinarOrigemC01, configOrigemC01, hashDoConteudoDaOrigem } from "@/lib/followup/c01-origem";
+import { rearmarControleDepoisDaResposta } from "@/lib/followup/c01-controle-pagamento-runtime";
 import { randomUUID } from "node:crypto";
 import { assertProspectingDelivery } from "@/lib/prospecting/guard";
 import { assertAgentOperationSupabase, mesmaOperacao } from "@/lib/ai/agents/operation";
@@ -1444,6 +1445,9 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
     });
 
   }
+  // (C01, c01.38) Resposta de PESSOA com o Controle ligado por ela: abre o ciclo seguinte, se o cliente escreveu.
+  if (ctx.actor.type === "user" && message.status !== "failed")
+    void rearmarControleDepoisDaResposta({ organizationId: c.organization_id, conversationId: c.id, userId: ctx.actor.id, requestId: ctx.requestId });
   const a = actorAuditPayload(ctx.actor);
   // Dois atores, uma linha (#1613): o `actor_user_id` continua sendo quem
   // AUTENTICOU — nulo num envio por token, como sempre foi —, o token vai no

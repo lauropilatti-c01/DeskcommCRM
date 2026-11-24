@@ -892,17 +892,19 @@ async function processEnrollment(
     if (result.kind === "closed") summary.advanced++;
     return;
   }
-  if (policy && (node.type === "action" || node.type === "move_lead" || (node.type === "end" && (node.config.outcome === "exhausted" || ["video_curso","conversa"].includes(policy.kind))))) {
+  // (C01, c01.38) controle/pagamento terminam como o vídeo e a conversa: concluídos no nó final.
+  const concluiNoFim = ["video_curso","conversa","controle","pagamento"].includes(policy?.kind ?? "");
+  if (policy && (node.type === "action" || node.type === "move_lead" || (node.type === "end" && (node.config.outcome === "exhausted" || concluiNoFim)))) {
     const decision = policy.kind === "oferta" && node.type === "move_lead"
       ? { kind: "blocked" as const, reason: "integracao_aplicada_indisponivel" }
       : db.decidirAcompanhamentoC01
       ? await db.decidirAcompanhamentoC01(policy, enrollment, clock())
       : { kind: "blocked" as const, reason: "integracao_aplicada_indisponivel" };
-    const expected = node.type === "action" ? "send" : ["video_curso","conversa"].includes(policy.kind) && node.type === "end" ? "complete" : "lost";
+    const expected = node.type === "action" ? "send" : concluiNoFim && node.type === "end" ? "complete" : "lost";
     if (decision.kind !== expected) {
       const reason = "reason" in decision ? decision.reason : "passo_incompativel_com_politica";
       const terminal = decision.kind === "cancel" || decision.kind === "complete";
-      const videoConcluido = ["video_curso","conversa"].includes(policy.kind) && decision.kind === "complete";
+      const videoConcluido = concluiNoFim && decision.kind === "complete";
       const patch: EnrollmentPatch = decision.kind === "defer"
         ? { next_eval_at: decision.until, claimed_until: null, last_error: `c01:${reason}` }
         : { status: videoConcluido ? "completed" : terminal ? "cancelled" : "paused_manual", next_eval_at: null, claimed_until: null, last_error: videoConcluido ? null : `c01:${reason}`, ...(terminal ? { cancel_reason: reason, completed_at: clock().toISOString() } : {}) };

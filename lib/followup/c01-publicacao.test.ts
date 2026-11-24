@@ -13,7 +13,7 @@ interface ConsultaFalsa {
   maybeSingle(): Promise<{ data: unknown; error: null }>;
   then(yes: (r: unknown) => unknown): Promise<unknown>;
 }
-function rig(previousAt?: string, cancelOnReply = true) {
+function rig(previousAt?: string, cancelOnReply = true, triggerKind?: string) {
   const rpc = vi.fn(async () => ({ data: connection, error: null }));
   const admin = {
     rpc,
@@ -33,7 +33,7 @@ function rig(previousAt?: string, cancelOnReply = true) {
               ? {
                   id: pointer,
                   active_version_id: previousAt ? connection : null,
-                  trigger_config: { cancel_on_reply: cancelOnReply },
+                  trigger_config: { cancel_on_reply: cancelOnReply, ...(triggerKind ? { kind: triggerKind } : {}) },
                 }
               : table === "followup_flow_versions"
                 ? {
@@ -236,6 +236,36 @@ describe("publicação da continuação exige contrato específico", () => {
         vi.stubEnv("C01_FINANCIAL_INTEGRATIONS_JSON", JSON.stringify(fs));
       }
       expect(await publishFollowupFlowVersion(r.admin, r.params)).toMatchObject({ ok: false });
+      expect(r.rpc).not.toHaveBeenCalled();
+    }
+  });
+});
+
+// (C01, c01.38) Controle e Pagamento: ligados pela vendedora, sem origem comercial nem mapa de produto.
+describe("publicação de Controle e Pagamento", () => {
+  const grafo = (kind: string, modo: string) =>
+    ({
+      settings: { c01_acompanhamento: { version: 1, kind, activated_at: null } },
+      nodes: [
+        { id: "t", type: "trigger" },
+        { id: "a1", type: "action", config: { mode: modo } },
+        { id: "a2", type: "action", config: { mode: "text" } },
+        { id: "f", type: "end" },
+      ],
+      edges: [],
+    }) as unknown as FlowGraph;
+  it("publica sem a integração comercial; a ativação vem do servidor", async () => {
+    for (const kind of ["controle", "pagamento"]) {
+      const r = rig(undefined, true, "manual");
+      expect(await publishFollowupFlowVersion(r.admin, { ...r.params, graph: grafo(kind, "template") })).toMatchObject({ ok: true });
+      const call = r.rpc.mock.calls[0] as unknown as [string, { p_graph: FlowGraph }];
+      expect(call[1].p_graph.settings!.c01_acompanhamento!.activated_at).toBeTruthy();
+    }
+  });
+  it("passo de IA, gatilho não manual ou sem parar na resposta não chegam ao RPC", async () => {
+    for (const [cancel, gatilho, modo] of [[true, "manual", "ai_message"], [true, "webhook", "text"], [false, "manual", "text"]] as const) {
+      const r = rig(undefined, cancel, gatilho);
+      expect(await publishFollowupFlowVersion(r.admin, { ...r.params, graph: grafo("controle", modo) })).toMatchObject({ ok: false, code: "validation_failed" });
       expect(r.rpc).not.toHaveBeenCalled();
     }
   });

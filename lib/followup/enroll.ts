@@ -25,6 +25,8 @@ export type EnrollFollowupInput = {
   pointerId: string;
   contactId: string;
   agentId?: string;
+  /** (C01, c01.38) Só `ligarC01CP`/`rearmarControleC01` passam: libera a inscrição manual DESTE tipo de fluxo C01. */
+  c01Manual?: "controle" | "pagamento";
   actorUserId: string | null;
   requestId: string;
 };
@@ -94,7 +96,7 @@ export async function enrollFollowupFlow(
   }
 
   const graph = flowGraphSchema.parse(version.graph);
-  if (graph.settings?.c01_acompanhamento) return {
+  if (graph.settings?.c01_acompanhamento && graph.settings.c01_acompanhamento.kind !== input.c01Manual) return {
     ok: false, code: "c01_authenticated_origin_required", status: 422,
     message: "Este acompanhamento começa somente após a entrega confirmada de uma origem autorizada.",
   };

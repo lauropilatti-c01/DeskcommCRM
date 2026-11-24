@@ -21,11 +21,11 @@ const GRAPH = flowGraphSchema.parse({
 
 type Row = Record<string, unknown>;
 
-function fakeDb(pointer: Row) {
+function fakeDb(pointer: Row, graph: unknown = GRAPH) {
   const tables: Record<string, Row[]> = {
     followup_flow_pointers: [pointer],
     contacts: [{ id: CONTACT, organization_id: ORG }],
-    followup_flow_versions: [{ id: VERSION, organization_id: ORG, graph: GRAPH }],
+    followup_flow_versions: [{ id: VERSION, organization_id: ORG, graph }],
     followup_enrollments: [],
     ai_agents: [],
     ai_agent_versions: [],
@@ -122,5 +122,18 @@ describe("enrollFollowupFlow", () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe("flow_not_enrollable");
+  });
+
+  // (C01, c01.38) Controle/Pagamento só entram pela tela da conversa (`ligarC01CP`), nunca pela rota genérica.
+  it("fluxo C01 de Controle: só a inscrição do mesmo tipo passa", async () => {
+    const grafoC01 = { ...GRAPH, settings: { c01_acompanhamento: { version: 1, kind: "controle", activated_at: null } } };
+    const pointer = { id: POINTER, organization_id: ORG, status: "active", active_version_id: VERSION };
+    const base = { organizationId: ORG, pointerId: POINTER, contactId: CONTACT, actorUserId: null, requestId: "r1" };
+    const generica = await enrollFollowupFlow(fakeDb(pointer, grafoC01) as never, base);
+    expect(generica).toMatchObject({ ok: false, code: "c01_authenticated_origin_required" });
+    const outroTipo = await enrollFollowupFlow(fakeDb(pointer, grafoC01) as never, { ...base, c01Manual: "pagamento" });
+    expect(outroTipo).toMatchObject({ ok: false, code: "c01_authenticated_origin_required" });
+    const mesmoTipo = await enrollFollowupFlow(fakeDb(pointer, grafoC01) as never, { ...base, c01Manual: "controle" });
+    expect(mesmoTipo.ok).toBe(true);
   });
 });

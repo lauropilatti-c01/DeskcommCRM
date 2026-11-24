@@ -2,6 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { FlowGraph } from "./graph-schema";
 import { rotaDeContinuacaoC01 } from "./c01-continuacao-grafo";
 import { configOrigemC01 } from "./c01-origem";
+import { ehTipoC01CP } from "./c01-controle-pagamento";
+import { formaDoFluxoC01CP } from "./c01-controle-pagamento-runtime";
 import { politicaDoVideoValidaC01 } from "./c01-video-curso";
 import { configuracoesFinanceiras } from "@/lib/leads/configuracao-financeira";
 /** Pré-voo no servidor. Não há booleano de prontidão vindo do formulário.
@@ -20,19 +22,20 @@ export async function conferirPublicacaoC01(
   const policy = params.graph.settings?.c01_acompanhamento;
   if (!policy) return null;
   const cfg = configOrigemC01();
+  // (C01, c01.38) Controle/Pagamento não nascem de origem comercial: a vendedora liga na conversa.
   if (
-    !cfg?.enabled ||
+    !ehTipoC01CP(policy.kind) && (!cfg?.enabled ||
     cfg.organizationId !== params.orgId ||
     (policy.kind === "conversa"
       ? !cfg.continuation?.enabled ||
         cfg.continuation.policyStatus !== "approved" ||
         !cfg.continuation.activatedAt
-      : !cfg.allowedKinds.includes(policy.kind))
+      : !cfg.allowedKinds.includes(policy.kind)))
   )
     return "A integração de acompanhamentos está desligada ou não pertence a esta organização.";
   if (
     policy.kind === "video_curso" &&
-    (!cfg.videoCourse?.catalog.length || !politicaDoVideoValidaC01(params.graph, cfg))
+    (!cfg?.videoCourse?.catalog.length || !politicaDoVideoValidaC01(params.graph, cfg))
   )
     return "A pergunta após o vídeo precisa de catálogo, texto aprovado e grafo de toque único habilitado.";
   if (policy.kind === "conversa" && !rotaDeContinuacaoC01(params.graph, "L1", 1))
@@ -44,6 +47,10 @@ export async function conferirPublicacaoC01(
     .eq("id", params.pointerId)
     .maybeSingle();
   if (error || !pointer) return "Não foi possível conferir a versão deste fluxo.";
+  if (ehTipoC01CP(policy.kind)) {
+    const forma = formaDoFluxoC01CP(policy.kind, pointer.trigger_config, params.graph.nodes);
+    if (forma) return forma;
+  }
   if (policy.kind === "conversa" && pointer.trigger_config?.cancel_on_reply !== true)
     return "A continuação exige cancelamento por resposta; não desative cancel_on_reply.";
   let previousAt: string | null = null;
@@ -84,8 +91,9 @@ export async function conferirPublicacaoC01(
       financial.some((c) => c.provider === "guru" && !c.historyCoverage))
   )
     return "Falta a cobertura financeira integral por pessoa, comprovada nas duas fontes.";
+  // Controle/Pagamento não têm produto próprio: a compra é relida antes de cada envio.
   if (
-    policy.kind !== "conversa" &&
+    policy.kind !== "conversa" && !ehTipoC01CP(policy.kind) &&
     (mapped.some((xs) => !xs.length) ||
       mapped[0]!.some((key) => !mapped[1]!.includes(key)) ||
       mapped[1]!.some((key) => !mapped[0]!.includes(key)))
@@ -100,7 +108,7 @@ export async function conferirPublicacaoC01(
     return "Nenhum canal desta organização está conectado.";
   if (policy.kind === "oferta" || policy.kind === "video_curso") {
     const connectionId =
-      policy.kind === "oferta" ? cfg.offerConnectionId : cfg.videoCourse?.connectionId;
+      policy.kind === "oferta" ? cfg?.offerConnectionId : cfg?.videoCourse?.connectionId;
     if (!connectionId)
       return "Falta a conexão comercial autorizada para comprovar a origem das ofertas.";
     const { data: connection, error: e } = await admin

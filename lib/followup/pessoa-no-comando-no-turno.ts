@@ -27,6 +27,7 @@
 import type pg from 'pg';
 
 import { isLeadInHandoff } from '@/lib/agent-engine/agent/human-handoff';
+import { donaNoComandoC01 } from './c01-controle-pagamento-runtime';
 import { ACTION_RECHECK_MAX_MS } from './node-handlers';
 
 export type DesfechoDaPessoaNoComando = { kind: 'adiada'; ate: Date } | { kind: 'cancelada' } | null;
@@ -42,6 +43,8 @@ export async function aplicarPessoaNoComandoAoTurno(
   agora: Date,
 ): Promise<DesfechoDaPessoaNoComando> {
   if (!(await isLeadInHandoff(pool, alvo.organizationId, alvo.contactId))) return null;
+  // (C01, c01.38) Controle/Pagamento ligado pela dona atual da conversa: ela está no comando e pediu este envio.
+  if (await donaNoComandoC01(pool, alvo)) return null;
 
   const { rows } = await pool.query<{
     status: string;

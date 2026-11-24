@@ -58,6 +58,7 @@ import {
 } from './inbound-turn';
 import { isLeadInHandoff } from './human-handoff';
 import { aplicarPessoaNoComandoAoTurno } from '@/lib/followup/pessoa-no-comando-no-turno';
+import { donaNoComandoC01 } from '@/lib/followup/c01-controle-pagamento-runtime';
 import { fusoDaOrganizacao } from './fuso-da-org';
 import {
   followupPublicadoDoEnrollment,
@@ -1293,7 +1294,12 @@ async function sendFixedOutbound(
   const { tenantId, leadId, channelSessionId, conversationId } = target;
   const runLog = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
 
-  if (await isLeadInHandoff(pool, tenantId, leadId)) {
+  // (C01, c01.38) A liberação da dona não desfaz trava de passagem nem sempre-humano (`donaNoComandoC01`).
+  const enrollmentDoJob = (job.payload as { followup_enrollment_id?: unknown } | null)?.followup_enrollment_id;
+  if (
+    (await isLeadInHandoff(pool, tenantId, leadId)) &&
+    !(typeof enrollmentDoJob === 'string' && (await donaNoComandoC01(pool, { organizationId: tenantId, enrollmentId: enrollmentDoJob })))
+  ) {
     runLog.info('envio fixo pulado — lead silenciado (handoff/opt-out)', { kind: job.kind });
     return { kind: "skipped" };
   }

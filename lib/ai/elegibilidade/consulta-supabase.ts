@@ -49,7 +49,18 @@ interface ConversaEmbed {
  */
 export async function decidirElegibilidadeDaConversaViaSupabase(
   admin: SupabaseClient,
-  input: { organizationId: string; conversationId: string; agora: Date; ttlMs: number },
+  input: {
+    organizationId: string;
+    conversationId: string;
+    agora: Date;
+    ttlMs: number;
+    /**
+     * (C01, c01.38) Só para o Controle/Pagamento da dona atual (`donaNoComandoC01` conferido antes):
+     * ignora o silêncio e o "conversa de humano". Todo o resto (organização, canal, trava de passagem,
+     * sempre-humano, lista de teste) continua valendo.
+     */
+    liberarPessoaNoComandoC01?: boolean;
+  },
 ): Promise<DecisaoDeElegibilidade | null> {
   const { data, error } = await admin
     .from("conversations")
@@ -76,8 +87,8 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
       contactPhoneNumber: row.contacts?.phone_number ?? null,
       forceHuman: row.contacts?.force_human ?? false,
       aiOptOut: row.contacts?.ai_opt_out ?? false,
-      assigneeKind: row.assignee_kind,
-      botSilencedUntil: row.bot_silenced_until,
+      assigneeKind: input.liberarPessoaNoComandoC01 ? null : row.assignee_kind,
+      botSilencedUntil: input.liberarPessoaNoComandoC01 ? null : row.bot_silenced_until,
       aiAuthorizedAt: row.contacts?.ai_authorized_at ?? null,
       agora: input.agora,
       ttlMs: input.ttlMs,
