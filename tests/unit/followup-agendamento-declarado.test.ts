@@ -58,6 +58,10 @@ const DIR = join(process.cwd(), "lib", "followup");
  * `agenda` = 'nenhum' → menciona a coluna sem agendar (leitura, tradução).
  */
 const ESCRITORES: Record<string, { agenda: "agora" | "futuro" | "nenhum"; nota: string }> = {
+  "c01-controle-pagamento-runtime.ts": {
+    agenda: "nenhum",
+    nota: "Controle e Pagamento (C01, c01.38): lê o next_eval_at para mostrar o próximo envio e o zera ao cancelar a inscrição. Quem agenda é o enroll/engine.",
+  },
   "c01-continuacao-runtime.ts": {
     agenda: "futuro",
     nota: "Matrícula L1/L2 grava o prazo original plan.dueAt da política. A espera financeira anterior à matrícula fica no payload do job e não reinicia esse prazo.",

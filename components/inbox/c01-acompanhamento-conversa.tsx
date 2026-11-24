@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/hooks/i18n/useT";
 import { apiClient } from "@/lib/api/client";
+import { randomId } from "@/lib/random-id";
 
 type Situacao =
   | "agendada"
@@ -79,7 +80,7 @@ const dataBr = (data: string) => data.split("-").reverse().join("/");
 
 function formularioVazio() {
   const { data, hora } = emBrasilia(Math.ceil((Date.now() + 3_600_000) / 900_000) * 900_000);
-  return { texto: "", data, hora, chave: crypto.randomUUID(), substituirId: null as string | null };
+  return { texto: "", data, hora, chave: randomId(), substituirId: null as string | null };
 }
 
 export function C01AcompanhamentoConversa({
@@ -169,7 +170,7 @@ export function C01AcompanhamentoConversa({
                               texto: i.texto,
                               data,
                               hora,
-                              chave: crypto.randomUUID(),
+                              chave: randomId(),
                               substituirId: i.id,
                             })
                           }
