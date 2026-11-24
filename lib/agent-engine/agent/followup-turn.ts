@@ -356,6 +356,12 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       throw new Error('job followup_turn sem contact_id — o CHECK da fila deveria impedir');
     }
     const payload = followupTurnPayloadSchema.parse(job.payload);
+    // (C01, c01.38) Mensagem com hora marcada pela equipe: o texto dela, sem IA (`lib/followup/c01-mensagem-agendada.ts`).
+    if (payload.followup_enrollment_id === undefined && job.payload.c01_agendada !== undefined) {
+      const { enviarAgendadaDoJobC01 } = await import('@/lib/followup/c01-mensagem-agendada');
+      deps.log?.info('mensagem agendada pela equipe', { job_id: job.id, desfecho: await enviarAgendadaDoJobC01(pool, { ...job, contact_id: leadId }, deps.clock) });
+      return;
+    }
 
     const boundary = parseServiceBoundary(job.payload.service_boundary);
     // (C01, -c01.34) Retorno pedido pela equipe que termina sem sair registra o motivo real.
