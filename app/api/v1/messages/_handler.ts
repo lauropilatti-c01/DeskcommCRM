@@ -65,7 +65,7 @@ import { emitirFalhaDeEntrega } from "@/lib/messaging/falha-de-entrega";
 import { previaDaMensagem } from "@/lib/messaging/previa-da-mensagem";
 import { aplicarAssinatura, configAssinatura, linhaDeAssinatura } from "@/lib/messaging/assinatura";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
-import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
+import { contatoNaoContatar, contatoNaoContatarRelido } from "@/lib/contacts/nao-contatar";
 import { nomesDosAtendentes } from "@/lib/users/nome-do-atendente";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Message } from "@/lib/types/messaging";
@@ -575,10 +575,10 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
   // (C01, -c01.39) Etiqueta "não chamar" no contato ou num negócio dele: recusa só o envio
   // automático (acompanhamento, campanha, automação, prospecção e a retomada). Resposta a quem
   // escreveu e envio de pessoa passam. O 403 é veto no livro de envios: sem nova tentativa.
-  if (
-    (ctx.proactiveContext || input.metadata?.c01_retomada !== undefined) &&
-    (await contatoNaoContatar(supabase, ctx.organization_id, c.contact_id, c.contacts?.tags))
-  ) {
+  const envioAutomaticoC01 = Boolean(
+    ctx.proactiveContext || ctx.c01EnvioAutomatico || input.metadata?.c01_retomada !== undefined,
+  );
+  if (envioAutomaticoC01 && (await contatoNaoContatar(supabase, ctx.organization_id, c.contact_id, c.contacts?.tags))) {
     throw new ApiError(
       403,
       "forbidden",
@@ -1085,6 +1085,16 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       const operacaoJaConferida = mesmaOperacao(currentExecutionAgentOperation(), ctx.agentOperation);
       const checkBoundary = async () => {
         await ctx.beforeExternalSend?.();
+        // (C01, -c01.39) A etiqueta pode ter entrado depois da conferência da entrada (gravação,
+        // ritmo, espera): relida no contato e nos negócios aqui, no último corte antes do provedor.
+        if (envioAutomaticoC01 && (await contatoNaoContatarRelido(supabase, ctx.organization_id, c.contact_id)))
+          throw new ApiError(
+            403,
+            "forbidden",
+            { motivo: "nao_contatar" },
+            ctx.requestId,
+            traduzir("Contato marcado como não chamar: envio automático desligado.", ctx.idioma ?? "pt-BR"),
+          );
         await guardServiceEffect(conexaoDoAcompanhamentoC01());
         await guardAgendaEffect(conexaoDoAcompanhamentoC01());
         if (ctx.prospectingDelivery) await assertProspectingDelivery(supabase, ctx.prospectingDelivery);
@@ -1334,6 +1344,17 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       if (updated) message = updated as unknown as Message;
       }
     } catch (err) {
+      // (C01, -c01.39) "Não chamar" no último corte: a linha fica `failed` com o motivo e a recusa
+      // sobe igual à da entrada, para cada chamador tratar como exclusão (campanha, texto fixo, lembrete).
+      if (err instanceof ApiError && err.details?.motivo === "nao_contatar") {
+        await supabase
+          .from("messages")
+          .update({ status: "failed", error_code: "nao_contatar", error_message: err.message })
+          .eq("id", message.id)
+          .select(MSG_COLS)
+          .maybeSingle();
+        throw err;
+      }
       if (err instanceof StaleServiceBoundaryError || err instanceof AgendaDeferredError || err instanceof RetornoC01CanceladoError || err instanceof RetornoDaEquipeBarradoError || err instanceof ApprovedReplyReceiptPersistenceError || err instanceof EsperaFinanceiraC01Error || err instanceof BloqueioFinanceiroC01Error) throw err;
       const msg = err instanceof Error ? err.message : adapter.codes.unknownError;
       // `storage_sign_failed` fica literal: é falha do NOSSO Storage, não do

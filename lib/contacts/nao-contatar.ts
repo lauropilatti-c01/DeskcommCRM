@@ -35,6 +35,22 @@ export async function contatoNaoContatar(
   return (data ?? []).length > 0;
 }
 
+/** Releitura completa (etiquetas do contato e dos negócios), para o último corte antes do provedor. */
+export async function contatoNaoContatarRelido(
+  sb: SupabaseClient,
+  orgId: string,
+  contactId: string,
+): Promise<boolean> {
+  const { data, error } = await sb
+    .from("contacts")
+    .select("tags")
+    .eq("organization_id", orgId)
+    .eq("id", contactId)
+    .maybeSingle();
+  if (error) throw new Error(`nao_contatar_leitura: ${error.message}`);
+  return contatoNaoContatar(sb, orgId, contactId, (data as { tags?: unknown[] | null } | null)?.tags ?? null);
+}
+
 /** O mesmo critério em SQL, para quem lê o contato à mão (`c` = apelido de `contacts`). */
 export const sqlNaoContatar = (c = "c") =>
   `('${ETIQUETA_NAO_CONTATAR}' = any(${c}.tags) or exists (select 1 from crm_leads nc_l

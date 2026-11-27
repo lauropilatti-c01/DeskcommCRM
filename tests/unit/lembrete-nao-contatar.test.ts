@@ -72,6 +72,7 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 
 import { GET } from "@/app/api/v1/cron/agenda-reminder/route";
+import { ApiError } from "@/lib/api/types";
 
 const pedido = () => new Request("http://localhost/api/v1/cron/agenda-reminder") as never;
 const compromisso = {
@@ -117,6 +118,21 @@ describe("agenda-reminder × etiqueta não chamar (c01.39)", () => {
     expect(mocks.enviar).not.toHaveBeenCalled();
     expect(mocks.carimbos).toBe(0);
     expect(data.motivos.nao_contatar).toBe(1);
+  });
+
+  it("o lembrete chega à porta marcado como envio automático (a porta relê no último corte)", async () => {
+    await GET(pedido());
+    expect(mocks.enviar.mock.calls[0]?.[1]).toMatchObject({ c01EnvioAutomatico: true });
+  });
+
+  it("etiqueta entra durante o espaçamento: a porta recusa e a rodada conta nao_contatar, não erro", async () => {
+    mocks.enviar.mockImplementation(async () => {
+      throw new ApiError(403, "forbidden", { motivo: "nao_contatar" }, "req-1");
+    });
+    const { data } = await (await GET(pedido())).json();
+    expect(data.enviados).toBe(0);
+    expect(data.motivos.nao_contatar).toBe(1);
+    expect(data.motivos.erro_no_envio).toBeUndefined();
   });
 
   it("leitura do negócio falha: não envia nem carimba (a rodada seguinte tenta de novo)", async () => {
