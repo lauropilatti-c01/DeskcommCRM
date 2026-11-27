@@ -72,7 +72,7 @@ export interface SinaisDoNegocio {
   /** Retornos vivos e o `retorno_combinado` do negócio: ISO ou `AAAA-MM-DD`. */
   retornos: string[];
   acompanhamento: boolean;
-  /** Ainda sem fonte: não há acompanhamento de pagamento na produção. */
+  /** (C01, -c01.39) Inscrição viva de um fluxo com `settings.c01_acompanhamento.kind = "pagamento"`. */
   acompanhamento_de_pagamento: boolean;
 }
 
