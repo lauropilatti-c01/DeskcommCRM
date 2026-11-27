@@ -56,6 +56,10 @@ vi.mock("@/lib/supabase/admin", () => ({
           filtros.push((r) => v.includes(r[k]));
           return q;
         },
+        contains(k: string, v: unknown[]) {
+          filtros.push((r) => Array.isArray(r[k]) && v.every((x) => (r[k] as unknown[]).includes(x)));
+          return q;
+        },
         not: () => q,
         gt: () => q,
         lte: () => q,

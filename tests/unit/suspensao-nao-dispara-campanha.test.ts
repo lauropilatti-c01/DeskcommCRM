@@ -25,6 +25,7 @@ vi.mock("@/lib/logger", () => ({
 }));
 
 import { registrarExcecaoDoEnvio, rodarUmaRodadaDeCampanha } from "@/lib/campanhas/rodada";
+import { ApiError } from "@/lib/api/types";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
 
 type Linha = Record<string, unknown>;
@@ -206,6 +207,20 @@ describe("exceção do envio × organização parada", () => {
     const { admin, gravados } = adminQueGrava();
     await expect(registrarExcecaoDoEnvio(admin, "dest-1", new OrgNaoOperanteError("org"))).resolves.toBe("org_nao_operante");
     expect(gravados).toEqual([{ status: "pending", sending_at: null }]);
+  });
+
+  it("(c01.39) etiqueta não chamar entre a releitura e o envio: a recusa da porta vira exclusão, não falha", async () => {
+    const { admin, gravados } = adminQueGrava();
+    const recusa = new ApiError(403, "forbidden", { motivo: "nao_contatar" }, "req-1");
+    await expect(registrarExcecaoDoEnvio(admin, "dest-1", recusa)).resolves.toBe("pulado:nao_contatar");
+    expect(gravados).toEqual([{ status: "skipped", eligibility_status: "excluded", exclusion_reason: "nao_contatar" }]);
+  });
+
+  it("(c01.39) outro 403 da porta continua sendo falha de envio", async () => {
+    const { admin, gravados } = adminQueGrava();
+    const recusa = new ApiError(403, "forbidden", undefined, "req-1", "Contato marcado como pessoal.");
+    await expect(registrarExcecaoDoEnvio(admin, "dest-1", recusa)).resolves.toBe("falhou");
+    expect(gravados[0]).toMatchObject({ status: "failed", last_error_code: "send_exception" });
   });
 
   it("controle: outro erro segue marcando failed/send_exception com o motivo", async () => {

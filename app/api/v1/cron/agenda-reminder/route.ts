@@ -155,6 +155,7 @@ import {
   ehOperante,
   statusDaOrgEmbutida,
 } from "@/lib/organizacao/operante";
+import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
 
 export const dynamic = "force-dynamic";
 
@@ -635,7 +636,7 @@ async function handle(req: NextRequest): Promise<Response> {
 
     const { data: contato } = await admin
       .from("contacts")
-      .select("id, name, display_name, phone_number, is_blocked")
+      .select("id, name, display_name, phone_number, is_blocked, tags")
       .eq("id", linha.contact_id)
       .eq("organization_id", org)
       .maybeSingle();
@@ -646,6 +647,23 @@ async function handle(req: NextRequest): Promise<Response> {
     }
     if (contato.is_blocked) {
       pular("contato_bloqueado");
+      continue;
+    }
+    // (C01, -c01.39) Etiqueta "não chamar" no contato ou num negócio: o lembrete é envio
+    // automático. Antes do carimbo, então tirar a etiqueta libera o degrau que ainda estiver
+    // na janela; leitura que falha também não envia, e a rodada seguinte tenta de novo.
+    try {
+      if (await contatoNaoContatar(admin, org, contato.id, contato.tags as unknown[] | null)) {
+        pular("nao_contatar");
+        continue;
+      }
+    } catch (err) {
+      logger.error("[agenda-reminder] leitura da etiqueta não chamar falhou", {
+        appointmentId: linha.id,
+        error: err instanceof Error ? err.message : String(err),
+        requestId,
+      });
+      pular("nao_contatar_leitura_falhou");
       continue;
     }
     if (!contato.phone_number) {

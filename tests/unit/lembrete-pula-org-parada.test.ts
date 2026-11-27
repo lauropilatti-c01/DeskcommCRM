@@ -32,7 +32,7 @@ vi.mock("@/lib/supabase/admin", () => ({
         organizations: { timezone: "America/Sao_Paulo", locale: "pt-BR" },
       };
       const c: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "not", "gt", "lte", "order", "limit", "or", "update", "is"]) c[m] = () => c;
+      for (const m of ["select", "eq", "not", "gt", "lte", "order", "limit", "contains", "or", "update", "is"]) c[m] = () => c;
       c.maybeSingle = async () => ({ data: unico[tabela] ?? null, error: null });
       c.then = (r: (v: unknown) => unknown) =>
         Promise.resolve({

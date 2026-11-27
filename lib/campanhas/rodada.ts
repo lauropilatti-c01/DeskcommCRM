@@ -44,6 +44,7 @@ import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
 import { logger } from "@/lib/logger";
 import { OrgNaoOperanteError, STATUS_OPERANTE, ehOperante, statusDaOrgEmbutida } from "@/lib/organizacao/operante";
 
+import { ApiError } from "@/lib/api/types";
 import { motivoParaExcluir, recusouMarketing, statusDaSaida } from "./elegibilidade";
 import { hashDoEndereco } from "./exclusoes";
 import { renderizar } from "./renderizador";
@@ -517,7 +518,8 @@ async function rodarUmaCampanha(
     };
   } catch (err) {
     logger.warn("[campanha] envio falhou", { campanha: campanha.id, destinatario: alvo.id });
-    return { enviadas: 0, pulados: 0, concluidas: 0, detalhe: await registrarExcecaoDoEnvio(admin, alvo.id, err) };
+    const detalhe = await registrarExcecaoDoEnvio(admin, alvo.id, err);
+    return { enviadas: 0, pulados: detalhe.startsWith("pulado:") ? 1 : 0, concluidas: 0, detalhe };
   }
 }
 
@@ -543,6 +545,16 @@ export async function registrarExcecaoDoEnvio(
       .eq("id", destinatarioId)
       .eq("status", "sending");
     return "org_nao_operante";
+  }
+  // (C01, -c01.39) A etiqueta "não chamar" entrou entre a releitura acima e o envio: a porta
+  // de saída recusou (403 `nao_contatar`). É a mesma exclusão da releitura, não falha de envio.
+  if (err instanceof ApiError && err.details?.motivo === "nao_contatar") {
+    await admin
+      .from("campaign_recipients")
+      .update({ status: statusDaSaida("nao_contatar"), eligibility_status: "excluded", exclusion_reason: "nao_contatar" })
+      .eq("id", destinatarioId)
+      .eq("status", "sending");
+    return "pulado:nao_contatar";
   }
   const motivoErro = err instanceof Error ? err.message : String(err);
   await admin
