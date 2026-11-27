@@ -65,6 +65,7 @@ import { emitirFalhaDeEntrega } from "@/lib/messaging/falha-de-entrega";
 import { previaDaMensagem } from "@/lib/messaging/previa-da-mensagem";
 import { aplicarAssinatura, configAssinatura, linhaDeAssinatura } from "@/lib/messaging/assinatura";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
+import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
 import { nomesDosAtendentes } from "@/lib/users/nome-do-atendente";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Message } from "@/lib/types/messaging";
@@ -470,7 +471,7 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
   // envio com 42703. Sem a coluna, nada está arquivado — e a consulta sem ela é a
   // consulta certa (ver lib/channels/archived).
   const convSelect = (comArchived: boolean) =>
-    `id, organization_id, contact_id, channel_session_id, is_group, group_chat_id, bot_silenced_until, provider_conversation_id, last_inbound_at, contacts:contact_id(phone_number, wa_identity, wa_lid, is_blocked, is_personal), channel_sessions:channel_session_id(${CHANNEL_SESSION_REF_COLUMNS}, status, metadata${comArchived ? `, ${ARCHIVED_AT}` : ""})`;
+    `id, organization_id, contact_id, channel_session_id, is_group, group_chat_id, bot_silenced_until, provider_conversation_id, last_inbound_at, contacts:contact_id(phone_number, wa_identity, wa_lid, is_blocked, is_personal, tags), channel_sessions:channel_session_id(${CHANNEL_SESSION_REF_COLUMNS}, status, metadata${comArchived ? `, ${ARCHIVED_AT}` : ""})`;
   //
   // O filtro por `organization_id` NÃO é redundância com a RLS — é a única
   // proteção que existe na metade dos chamadores. Este handler é a porta de
@@ -540,6 +541,8 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       is_blocked: boolean;
       /** Spec 21: pessoal não recebe por nenhum caminho — o veto é no mesmo ponto do bloqueio. */
       is_personal: boolean;
+      /** (C01, -c01.39) A etiqueta "não chamar" desliga o envio automático. */
+      tags?: string[] | null;
     } | null;
     channel_sessions: (ChannelSessionRef & { status: string; metadata?: Record<string, unknown> | null; archived_at?: string | null }) | null;
   };
@@ -566,6 +569,22 @@ async function sendMessageComAutoridade(supabase: SB, ctx: HandlerCtx, input: Se
       undefined,
       ctx.requestId,
       traduzir("Contato marcado como pessoal.", ctx.idioma ?? "pt-BR"),
+    );
+  }
+
+  // (C01, -c01.39) Etiqueta "não chamar" no contato ou num negócio dele: recusa só o envio
+  // automático (acompanhamento, campanha, automação, prospecção e a retomada). Resposta a quem
+  // escreveu e envio de pessoa passam. O 403 é veto no livro de envios: sem nova tentativa.
+  if (
+    (ctx.proactiveContext || input.metadata?.c01_retomada !== undefined) &&
+    (await contatoNaoContatar(supabase, ctx.organization_id, c.contact_id, c.contacts?.tags))
+  ) {
+    throw new ApiError(
+      403,
+      "forbidden",
+      { motivo: "nao_contatar" },
+      ctx.requestId,
+      traduzir("Contato marcado como não chamar: envio automático desligado.", ctx.idioma ?? "pt-BR"),
     );
   }
 

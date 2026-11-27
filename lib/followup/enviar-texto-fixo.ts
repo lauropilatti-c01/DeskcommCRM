@@ -312,6 +312,7 @@ export async function enviarTextoFixoPendente(
       }
       const identidadeVideo = midia?.type === "video"
         ? { identidade: IDENTIDADE_DA_LEGENDA_DO_VIDEO, media: { url: mediaUrl!, mime: midia.mime, type: midia.type } } : {};
+      let vetoNaoContatar = false;
       const resultado=await sendWithLedger(supabaseSendLedger(admin),{tenantId:job.organization_id,leadId:contactId,jobId:job.id,seq:1,body,...identidadeVideo},async(key,messageId)=>{
         if (midia?.type === "video") {
           const policy = await lerPoliticaDeVideoSupabase(admin, job.organization_id);
@@ -326,7 +327,15 @@ export async function enviarTextoFixoPendente(
         (midia
           ? {conversation_id:conversationId,type:midia.type,body,media_url:mediaUrl,media_mime:midia.mime,metadata:{idempotency_key:key}}
           : {conversation_id:conversationId,type:"text",body,metadata:{idempotency_key:key}}) as Parameters<typeof sendMessageHandler>[2],
-      );});
+      ).catch((e: unknown) => { vetoNaoContatar = e instanceof ApiError && e.details?.motivo === "nao_contatar"; throw e; });});
+      // (C01, -c01.39) Veto da porta (403, já gravado como `vetoed` no livro): fim, sem nova
+      // tentativa, que voltaria `blocked` de novo. A etiqueta "não chamar" leva o próprio motivo.
+      if (resultado.kind === "blocked") {
+        const motivo = vetoNaoContatar ? "nao_contatar" : "envio_vetado";
+        await completeTurnForEnrollment(ponte, job.organization_id, enrollmentId, nodeId, { kind: "skipped", reason: motivo }, undefined, job.id, jobClaim);
+        await settle(job.organization_id, job.id, jobClaim.acquired_at, true, motivo);
+        continue;
+      }
       if(resultado.kind!=="sent" && resultado.kind!=="already_sent") throw new Error(`message_${resultado.kind}`);
       // CONTABILIZA. Sem esta linha o envio não entrava no `pacing_ledger` e o
       // agente seguia achando o número folgado — o teto protegia metade dele.

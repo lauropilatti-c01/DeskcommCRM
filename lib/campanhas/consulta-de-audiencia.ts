@@ -15,6 +15,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { CAMPANHAS_VIVAS, limiteDeSilencio, usaNegocio, type FiltroDeAudiencia } from "./audiencia";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
+import { temEtiquetaNaoContatar } from "@/lib/contacts/nao-contatar";
 import { recusouMarketing, type CandidatoDaAudiencia } from "./elegibilidade";
 import { camposUsadosNoTexto, type CamposPersonalizados } from "./renderizador";
 import { buscaEmLotes } from "@/lib/supabase/em-lotes";
@@ -67,12 +68,13 @@ interface LinhaDeContato {
   is_personal: boolean;
   is_anonymized: boolean;
   consent: unknown;
+  tags: string[] | null;
   /** Só quando o texto pede `{{contato.x}}` — ver `colunasDeContato`. */
   custom_fields?: unknown;
 }
 
 /** As colunas de sempre, mais os campos personalizados quando o TEXTO os usa. */
-const COLUNAS_DO_CONTATO = "id, name, display_name, phone_number, is_blocked, is_personal, is_anonymized, consent";
+const COLUNAS_DO_CONTATO = "id, name, display_name, phone_number, is_blocked, is_personal, is_anonymized, consent, tags";
 
 /**
  * Os candidatos do recorte, e o recibo de truncamento.
@@ -293,6 +295,9 @@ export async function buscarCandidatos(
       pessoal: l.is_personal === true,
       anonimizado: l.is_anonymized,
       recusouMarketing: recusouMarketing(l.consent),
+      // shortcut: a prévia vê só a etiqueta do contato; a de um negócio é pega na rodada, que
+      // revalida cada envio (vira pulado). Ler os negócios aqui se a prévia precisar contar.
+      naoContatar: temEtiquetaNaoContatar(l.tags),
       ...(camposDoTexto.contato ? { contato: mapaDeJson(l.custom_fields) } : {}),
       ...(leads ? { lead: leads.get(l.id) ?? null } : {}),
     })),

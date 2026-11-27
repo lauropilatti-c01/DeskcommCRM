@@ -155,6 +155,13 @@ describe("dona da conversa e isolamento", () => {
     // Outra conversa (outra inscrição) não aproveita a marca desta.
     expect(donaLiberaC01CP(row, ENR_B)).toBe(false);
   });
+
+  it("(c01.39) etiqueta não chamar: o toque vencido cancela com o motivo e a dona não libera", () => {
+    const contato = { ...fatos().contato, nao_contatar: true };
+    expect(decidir(fatos({ contato }), at("17:30"))).toEqual({ kind: "cancel", reason: "nao_contatar" });
+    const row = { tipo: "controle", marca: marca(), assignee_kind: "user", assigned_to_user_id: DONA, ...contato };
+    expect(donaLiberaC01CP(row, ENR)).toBe(false);
+  });
 });
 
 describe("compra antes de cada envio", () => {

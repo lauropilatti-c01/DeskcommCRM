@@ -28,6 +28,7 @@ vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 import { enviarTextoFixoPendente } from "./enviar-texto-fixo";
 import { StaleServiceBoundaryError } from "@/lib/atendimento/fronteira";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
+import { ApiError } from "@/lib/api/types";
 import { CHANNEL_CAPABILITIES, PROVIDERS_DE_MENSAGEM } from "@/lib/channels/capabilities";
 
 const boundary = { organization_id: "org-1", contact_id: "contact-1", conversation_id: "conv-1", service_revision: 1, demanda_id: null, demanda_revision: null };
@@ -233,6 +234,30 @@ it("org suspensa entre o gate e o envio → job encerrado (done), sem reenvio ne
   // O evento vem ANTES do settle: sem ele, a reativação lê o job cancelado como
   // worker morto e o dead-man mata a inscrição (action_turn_never_completed).
   expect(statusUpdates).toEqual(["running", "descartado:org-1:job-1", "done"]);
+});
+
+describe("(C01, -c01.39) veto da porta", () => {
+  it("etiqueta não chamar: o 403 vira `skipped` nao_contatar e o job encerra, sem nova tentativa", async () => {
+    decidir.mockResolvedValue({ permite: true });
+    sendMessageHandler.mockRejectedValueOnce(new ApiError(403, "forbidden", { motivo: "nao_contatar" }, "r"));
+    expect(await enviarTextoFixoPendente(admin())).toBe(0);
+    expect(completeTurnForEnrollment).toHaveBeenCalledWith(
+      expect.anything(), "org-1", "enr-1", "node-1", { kind: "skipped", reason: "nao_contatar" }, undefined, "job-1", expect.anything(),
+    );
+    expect(statusUpdates).toContain("done");
+    expect(statusUpdates).not.toContain("pending");
+    expect(settleCalls.at(-1)).toMatchObject({ p_done: true, p_error: "nao_contatar" });
+  });
+
+  it("outro veto da porta (contato bloqueado) também encerra, com motivo genérico", async () => {
+    decidir.mockResolvedValue({ permite: true });
+    sendMessageHandler.mockRejectedValueOnce(new ApiError(403, "forbidden", undefined, "r"));
+    expect(await enviarTextoFixoPendente(admin())).toBe(0);
+    expect(completeTurnForEnrollment).toHaveBeenCalledWith(
+      expect.anything(), "org-1", "enr-1", "node-1", { kind: "skipped", reason: "envio_vetado" }, undefined, "job-1", expect.anything(),
+    );
+    expect(statusUpdates).not.toContain("pending");
+  });
 });
 
 it("falha que não é suspensão NÃO grava turn_discarded", async () => {

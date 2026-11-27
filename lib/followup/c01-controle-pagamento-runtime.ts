@@ -13,6 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import type { Queryable } from "@/lib/agent-engine/queue/queue";
 import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
+import { sqlNaoContatar } from "@/lib/contacts/nao-contatar";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -45,7 +46,9 @@ const ULTIMA_DA_EQUIPE = `(select max(coalesce(m.sent_at, m.created_at)) from me
    where m.organization_id = cv.organization_id and m.conversation_id = cv.id
      and m.direction = 'outbound' and m.sent_via = 'user'
      and m.external_id is not null and m.status in ('sent','delivered','read'))`;
-const CONTATO = `c.is_blocked, c.ai_opt_out, c.force_human, c.is_anonymized, c.is_personal, c.is_merged_into`;
+// (C01, -c01.39) Com a etiqueta "não chamar" (contato ou negócio): nas três leituras do contato.
+const CONTATO = `c.is_blocked, c.ai_opt_out, c.force_human, c.is_anonymized, c.is_personal, c.is_merged_into,
+  ${sqlNaoContatar("c")} as nao_contatar`;
 const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);
 
 type Escopo = { organizationId: string; contactId: string; enrollmentId: string };
@@ -359,6 +362,8 @@ function impedimento(conv: ConversaC01CP, tipo: TipoC01CP, userId: string, fluxo
   const restricao = restricaoDoContatoC01CP(conv.contato);
   if (restricao === "trava_de_passagem")
     return recusa(409, "c01_contato_restrito", "A conversa está com a trava de passagem para pessoa: o envio automático fica bloqueado enquanto ela existir.");
+  if (restricao === "nao_contatar")
+    return recusa(409, "c01_nao_contatar", "Etiqueta não chamar: o envio automático fica desligado nesta conversa.");
   if (restricao) return recusa(409, "c01_contato_restrito", "O contato não pode receber envio automático.");
   if (["closed", "resolved", "archived"].includes(String(conv.status)))
     return recusa(409, "c01_conversa_encerrada", "A conversa está encerrada.");

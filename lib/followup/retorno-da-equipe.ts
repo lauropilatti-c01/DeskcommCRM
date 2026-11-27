@@ -15,6 +15,7 @@
 import { z } from "zod";
 
 import type { Queryable } from "@/lib/agent-engine/queue/queue";
+import { sqlNaoContatar } from "@/lib/contacts/nao-contatar";
 import { definicaoNaConexao } from "@/lib/channels/linha-do-espelho";
 import { renderTemplateBody, renderTemplatePreview } from "@/lib/channels/meta/render-template";
 import type { SituacaoFinanceira } from "@/lib/leads/fonte-financeira";
@@ -280,7 +281,8 @@ export async function conferirRetornoDaEquipeNoEnvio(
       `/* c01:retorno-equipe:estado */ select cv.status, cv.assignee_kind, cv.assigned_to_user_id,
          (cv.bot_silenced_until is not null and cv.bot_silenced_until > $4::timestamptz) as silenciada,
          cv.last_inbound_at, cv.channel_session_id, c.phone_number, c.is_blocked, c.ai_opt_out, c.force_human, c.is_anonymized, c.is_personal,
-         c.is_merged_into, l.id as lead_id, l.status as lead_status, l.custom_fields->>'produto_chave' as produto_chave,
+         c.is_merged_into, ${sqlNaoContatar("c")} as nao_contatar,
+         l.id as lead_id, l.status as lead_status, l.custom_fields->>'produto_chave' as produto_chave,
          exists (select 1 from ai_agents a where a.organization_id = cv.organization_id and a.id = $5::uuid
                    and a.archived_at is null and a.paused_at is null and a.operation_mode = 'automatic') as agente_ativo,
          (select bool_or(j.cancelled_at is not null or j.cancel_reason is not null) from cron_jobs j
@@ -306,6 +308,8 @@ export async function conferirRetornoDaEquipeNoEnvio(
   // Pessoal: o contato pode ter sido marcado depois da prévia; a criação confere, a saída confere de novo.
   if (row.is_blocked || row.ai_opt_out || row.is_anonymized || row.is_merged_into || row.is_personal)
     return { tipo: "nao_enviar", motivo: "contato_restrito" };
+  // (C01, -c01.39) Etiqueta "não chamar": o retorno marcado sai sozinho, então conta como automático.
+  if (row.nao_contatar) return { tipo: "nao_enviar", motivo: "nao_contatar" };
   if (
     row.force_human ||
     row.silenciada ||

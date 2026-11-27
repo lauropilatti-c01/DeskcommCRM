@@ -10,6 +10,7 @@ import { msAteAJanelaAbrir } from "@/lib/agent-engine/agent/janela-de-atendiment
 import { resolveConversationTurn } from "@/lib/agent-engine/agent/resolve-turn-agent";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
+import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
 import { pessoaDaChave } from "@/lib/comercial-operacoes/consultas";
 import { veAConversa } from "@/lib/escalacao/caso-para-atendente.handler";
 import { ORIGEM_AGENDADA } from "@/lib/followup/c01-mensagem-agendada";
@@ -100,7 +101,7 @@ async function conversaDe(ctx: McpContext, id: string) {
   if (!cv?.contact_id || cv.is_group) return null;
   const { data: c } = await ctx.supabase
     .from("contacts")
-    .select("id, display_name, phone_number, is_blocked, is_personal, is_anonymized")
+    .select("id, display_name, phone_number, is_blocked, is_personal, is_anonymized, tags")
     .eq("organization_id", ctx.organizationId)
     .eq("id", cv.contact_id)
     .maybeSingle();
@@ -111,6 +112,7 @@ async function conversaDe(ctx: McpContext, id: string) {
     telefone: (c.phone_number as string | null) ?? null,
     ultimaDoLead: (cv.last_inbound_at as string | null) ?? null,
     canal: (cv.channel_session_id as string | null) ?? null,
+    tags: (c.tags as string[] | null) ?? null,
   };
 }
 
@@ -239,6 +241,9 @@ export const crmAgendarRetornoDaEquipe: McpToolDefinition<typeof inputShape> = {
     if ("recusa" in quem) return { ...quem, nenhum_agendamento_realizado: true };
     const conversa = await conversaDe(ctx, input.conversation_id);
     if (!conversa) return nada("conversa_indisponivel", "Não consegui conferir esta conversa (grupo, contato bloqueado ou pessoal). Nada foi agendado.");
+    // (C01, -c01.39) O retorno sai sozinho no horário: com a etiqueta "não chamar", nem nasce.
+    if (await contatoNaoContatar(ctx.supabase, ctx.organizationId, conversa.contactId, conversa.tags))
+      return nada("nao_contatar", "Este contato está marcado como não chamar: o retorno sairia sozinho. Nada foi agendado.");
     const prometido = new Date(input.quando);
     if (!Number.isFinite(+prometido)) return nada("instante_invalido", RECUSA_DO_AGENDADOR.instante_invalido!);
     // A mesma faixa que o agendador confere: a prévia não mostra um horário que a confirmação vai recusar.

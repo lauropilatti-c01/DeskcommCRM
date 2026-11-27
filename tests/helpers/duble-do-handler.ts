@@ -60,6 +60,8 @@ export interface OpcoesDoDubleDoHandler {
    * agente entre uma bolha e outra.
    */
   agente?: LinhaDoDuble | null | (() => LinhaDoDuble | null);
+  /** (C01, -c01.39) Linhas de `crm_leads` (`contact_id`, `tags`) lidas pela etiqueta "não chamar". Padrão: `[]`. */
+  negocios?: LinhaDoDuble[];
 }
 
 export interface RetornoDoDubleDoHandler {
@@ -342,6 +344,21 @@ export function criarDubleDoHandler(
             data: typeof opcoes.agente === "function" ? opcoes.agente() : (opcoes.agente ?? null),
             error: null,
           }),
+        };
+        return cadeia;
+      }
+
+      if (tabela === "crm_leads") {
+        // (C01, -c01.39) A etiqueta "não chamar" num negócio do contato: `eq` e `contains` aplicados.
+        const filtros: Array<(r: LinhaDoDuble) => boolean> = [];
+        const cadeia = {
+          select: () => cadeia,
+          eq: (coluna: string, valor: unknown) => (filtros.push((r) => r[coluna] === valor), cadeia),
+          contains: (coluna: string, valores: unknown[]) =>
+            (filtros.push((r) => valores.every((v) => (r[coluna] as unknown[] | undefined)?.includes(v))), cadeia),
+          limit: () => cadeia,
+          then: (resolve: (v: { data: LinhaDoDuble[]; error: null }) => unknown, reject?: (e: unknown) => unknown) =>
+            Promise.resolve({ data: (opcoes.negocios ?? []).filter((r) => filtros.every((f) => f(r))), error: null }).then(resolve, reject),
         };
         return cadeia;
       }

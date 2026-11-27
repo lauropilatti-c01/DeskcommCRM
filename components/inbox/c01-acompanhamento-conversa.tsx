@@ -65,6 +65,7 @@ const MOTIVOS = {
   conversa_encerrada: "a conversa foi encerrada",
   conversa_indisponivel: "a conversa não está mais disponível",
   contato_restrito: "o contato não pode receber mensagens",
+  nao_contatar: "o contato está marcado como não chamar",
   envio_recusado: "o canal recusou o envio",
   atendimento_mudou: "o atendimento mudou antes do horário",
   atendimento_interrompido: "o atendimento foi interrompido antes do horário",
