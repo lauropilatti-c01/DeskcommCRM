@@ -67,7 +67,7 @@ export const DICIONARIO: Traducoes = {
   "O fluxo de Pagamento precisa começar pelo gatilho manual e parar quando o cliente responde.": { es: "El flujo de Pago debe empezar por el disparador manual y detenerse cuando el cliente responde." },
   "O fluxo de Pagamento só pode ter mensagens de texto fixo ou modelo aprovado.": { es: "El flujo de Pago solo puede tener mensajes de texto fijo o plantilla aprobada." },
   "O fluxo de Controle precisa ter exatamente 2 mensagens.": { es: "El flujo de Control debe tener exactamente 2 mensajes." },
-  "O fluxo de Pagamento precisa ter uma mensagem para cada espera configurada.": { es: "El flujo de Pago debe tener un mensaje para cada espera configurada." },
+  "O fluxo de Pagamento precisa ter de 1 a 4 mensagens.": { es: "El flujo de Pago debe tener de 1 a 4 mensajes." },
   "Não foi possível carregar a conversa. Confira seu acesso ou tente novamente.": { es: "No se pudo cargar la conversación. Comprueba tu acceso o inténtalo de nuevo." },
   "Nenhuma mensagem disponível nesta conversa.": { es: "No hay mensajes disponibles en esta conversación." },
   "Carregar mensagens anteriores": { es: "Cargar mensajes anteriores" },

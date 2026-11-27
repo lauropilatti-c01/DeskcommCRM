@@ -187,14 +187,28 @@ describe("compra antes de cada envio", () => {
 });
 
 describe("Pagamento: esperas do parâmetro", () => {
-  const [e1, e2] = PARAMETROS_C01_CP.pagamento.esperasMin;
+  const [e1, e2, e3, e4] = PARAMETROS_C01_CP.pagamento.esperasMin;
+  it("sequência da Pri: 20 min, 2 h, 30 min, 2 h", () => {
+    expect(PARAMETROS_C01_CP.pagamento.esperasMin).toEqual([20, 120, 30, 120]);
+  });
   const f = fatos({ tipo: "pagamento", inicio: iso(at("14:00")), ultimaDoCliente: iso(at("13:55")), ultimaDaEquipe: iso(at("14:00")) });
   it("primeiro toque depois de ligar; o seguinte, depois do anterior; depois conclui", () => {
     expect(ate(avaliarC01CP(f, at("14:00")))).toBe(new Date(+at("14:00") + e1! * 60_000).toISOString());
     const um = fatos({ ...f, posicao: 2, toques: [{ enviadoEm: iso(at("14:20")), confirmado: true, falhou: false }] });
     expect(ate(avaliarC01CP(um, at("14:30")))).toBe(new Date(+at("14:20") + e2! * 60_000).toISOString());
-    const todos = fatos({ ...um, posicao: 3, toques: [...um.toques, { enviadoEm: iso(at("16:20")), confirmado: true, falhou: false }] });
-    expect(avaliarC01CP(todos, at("17:00"))).toEqual({ kind: "complete", reason: "pagamento_concluido" });
+    const dois = fatos({ ...um, posicao: 3, toques: [...um.toques, { enviadoEm: iso(at("16:20")), confirmado: true, falhou: false }] });
+    expect(ate(avaliarC01CP(dois, at("16:30")))).toBe(new Date(+at("16:20") + e3! * 60_000).toISOString());
+    const tres = fatos({ ...dois, posicao: 4, toques: [...dois.toques, { enviadoEm: iso(at("16:50")), confirmado: true, falhou: false }] });
+    expect(ate(avaliarC01CP(tres, at("17:00")))).toBe(new Date(+at("16:50") + e4! * 60_000).toISOString());
+    const todos = fatos({ ...tres, posicao: 5, toques: [...tres.toques, { enviadoEm: iso(at("18:50")), confirmado: true, falhou: false }] });
+    expect(avaliarC01CP(todos, at("19:00"))).toEqual({ kind: "complete", reason: "pagamento_concluido" });
+  });
+  it("fluxo publicado com 2 mensagens: depois do 2º toque o nó final conclui, sem esperar o 3º", () => {
+    const dois = fatos({ ...f, passo: "fim", posicao: null, toques: [
+      { enviadoEm: iso(at("14:20")), confirmado: true, falhou: false },
+      { enviadoEm: iso(at("16:20")), confirmado: true, falhou: false },
+    ] });
+    expect(avaliarC01CP(dois, at("16:30"))).toEqual({ kind: "complete", reason: "pagamento_concluido" });
   });
 });
 
@@ -247,6 +261,12 @@ describe("fluxo configurado", () => {
     expect(conferirFluxoC01CP("controle", [linha({ trigger_config: { kind: "manual" } })])).toMatchObject({ ok: false });
     expect(conferirFluxoC01CP("controle", [linha({ graph: graph({ nodes: [{ type: "trigger" }, { type: "action", config: { mode: "ai_message" } }, { type: "action", config: { mode: "text" } }] }) })])).toMatchObject({ ok: false });
     expect(conferirFluxoC01CP("controle", [linha({ graph: graph({ nodes: [{ type: "trigger" }, { type: "action", config: { mode: "text" } }] }) })])).toMatchObject({ ok: false });
+  });
+  it("Pagamento aceita de 1 a 4 mensagens (o fluxo de 2 no ar continua valendo); 0 ou 5 desabilita", () => {
+    const acoes = (n: number) => [{ type: "trigger" }, ...Array.from({ length: n }, () => ({ type: "action", config: { mode: "text" } })), { type: "end" }];
+    const pag = (n: number) => linha({ name: "Pagamento", graph: graph({ nodes: acoes(n) }) });
+    for (const n of [1, 2, 4]) expect(conferirFluxoC01CP("pagamento", [pag(n)])).toMatchObject({ ok: true });
+    for (const n of [0, 5]) expect(conferirFluxoC01CP("pagamento", [pag(n)])).toEqual({ ok: false, motivo: "O fluxo de Pagamento precisa ter de 1 a 4 mensagens." });
   });
 });
 

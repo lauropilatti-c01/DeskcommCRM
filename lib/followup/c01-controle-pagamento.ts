@@ -29,8 +29,12 @@ export const ehTipoC01CP = (v: unknown): v is TipoC01CP => v === "controle" || v
  */
 export const PARAMETROS_C01_CP = {
   controle: { primeiraEsperaMin: 40, segundoToqueHoraBrasilia: 10, toques: 2 },
-  /** Toque n sai `esperasMin[n-1]` depois do anterior (o 1º, depois de ligar). Toques = tamanho da lista. */
-  pagamento: { esperasMin: [20, 120] as readonly number[] },
+  /**
+   * Toque n sai `esperasMin[n-1]` depois do anterior (o 1º, depois de ligar). Sequência da Pri (23/11):
+   * 20 min, 2 h, 30 min, 2 h. O fluxo publicado tem de 1 a 4 mensagens; com menos, termina no nó final
+   * (c01.39: os toques 3 e 4 só existem quando o fluxo ganhar as mensagens, com o OK do Lauro aos textos).
+   */
+  pagamento: { esperasMin: [20, 120, 30, 120] as readonly number[] },
   /** Faixa de envio em Brasília: 8h inclusive, 21h exclusive. */
   faixa: { inicio: 8, fim: 21 },
   /** Folga para o texto livre caber dentro das 24 h da última mensagem do cliente. */
