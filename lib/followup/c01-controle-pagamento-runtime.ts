@@ -204,7 +204,7 @@ const TEXTOS_DO_FLUXO = {
       aprovacao: "O fluxo de Pagamento está publicado sem a data de ativação aprovada.",
       gatilho: "O fluxo de Pagamento precisa começar pelo gatilho manual e parar quando o cliente responde.",
       passos: "O fluxo de Pagamento só pode ter mensagens de texto fixo ou modelo aprovado.",
-      quantidade: "O fluxo de Pagamento precisa ter uma mensagem para cada espera configurada.",
+      quantidade: "O fluxo de Pagamento precisa ter de 1 a 4 mensagens.",
     },
 } as const;
 
@@ -217,8 +217,10 @@ export function formaDoFluxoC01CP(tipo: TipoC01CP, triggerConfig: unknown, nodes
   if (nodes.some((n) => !["trigger", "action", "end"].includes(String(n.type))) ||
       nodes.some((n) => n.type === "action" && n.config?.mode !== "text" && n.config?.mode !== "template"))
     return textos.passos;
-  const esperadas = tipo === "controle" ? PARAMETROS_C01_CP.controle.toques : PARAMETROS_C01_CP.pagamento.esperasMin.length;
-  if (nodes.filter((n) => n.type === "action").length !== esperadas) return textos.quantidade;
+  const acoes = nodes.filter((n) => n.type === "action").length;
+  // Pagamento aceita menos mensagens que esperas (c01.39): o fluxo de 2 segue valendo até ganhar as novas.
+  const cabe = tipo === "controle" ? acoes === PARAMETROS_C01_CP.controle.toques : acoes >= 1 && acoes <= PARAMETROS_C01_CP.pagamento.esperasMin.length;
+  if (!cabe) return textos.quantidade;
   return null;
 }
 
