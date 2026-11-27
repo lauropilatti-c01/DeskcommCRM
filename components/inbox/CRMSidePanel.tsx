@@ -28,6 +28,7 @@ import { activityLabel, actorLabel, actorShape } from "@/lib/leads/activity-voca
 import { soChavesAlteradas } from "@/lib/leads/custom-fields-so-diff";
 import { ConversationTagsEditor } from "./ConversationTagsEditor";
 import { ContactTagsEditor } from "./ContactTagsEditor";
+import { temEtiquetaNaoContatar } from "@/lib/contacts/nao-contatar";
 import { TarefasDaDemanda } from "./TarefasDaDemanda";
 import { useDefaultPipeline } from "@/hooks/pipelines/useDefaultPipeline";
 import { LoseLeadDialog } from "@/components/kanban/LoseLeadDialog";
@@ -734,6 +735,8 @@ export function CRMSidePanel({ conversation, recolhido = false, onAlternarRecolh
   const [historico, setHistorico] = useState<Array<{ id: string; desfecho: string; fechada_em: string }>>([]);
   const [anuncios, setAnuncios] = useState<{ origem: AnuncioDeOrigem | null; recente: AnuncioMaisRecente | null }>({ origem: null, recente: null });
   const [summaryContactId, setSummaryContactId] = useState<string | null>(null);
+  /** (C01, -c01.39) A etiqueta "não chamar" num negócio do contato (a do contato vem de `contact.tags`). */
+  const [naoContatarNoNegocio, setNaoContatarNoNegocio] = useState(false);
   /**
    * O TERCEIRO ESTADO. Antes existiam dois — carregando e "tem N itens" — e a
    * falha era traduzida para lista vazia, virando "Sem leads.": uma afirmação
@@ -797,6 +800,7 @@ export function CRMSidePanel({ conversation, recolhido = false, onAlternarRecolh
             historico?: Array<{ id: string; desfecho: string; fechada_em: string }>;
             anuncio_de_origem?: AnuncioDeOrigem | null;
             anuncio_mais_recente?: AnuncioMaisRecente | null;
+            nao_contatar_no_negocio?: boolean;
           };
         }>(`/api/v1/contacts/${contactId}/crm-summary`);
         if (cancelled) return;
@@ -825,6 +829,7 @@ export function CRMSidePanel({ conversation, recolhido = false, onAlternarRecolh
         setDemandas(r.data.demandas ?? []);
         setFatos(r.data.fatos ?? []); setHistorico(r.data.historico ?? []);
         setAnuncios({ origem: r.data.anuncio_de_origem ?? null, recente: r.data.anuncio_mais_recente ?? null });
+        setNaoContatarNoNegocio(r.data.nao_contatar_no_negocio === true);
       } catch {
         if (cancelled) return;
         // Falha NÃO vira lista vazia. Os dados ficam `null` e o painel diz que
@@ -836,6 +841,7 @@ export function CRMSidePanel({ conversation, recolhido = false, onAlternarRecolh
         setDemandas(null);
         setFatos([]); setHistorico([]);
         setAnuncios({ origem: null, recente: null });
+        setNaoContatarNoNegocio(false);
       }
     }
 
@@ -875,6 +881,7 @@ export function CRMSidePanel({ conversation, recolhido = false, onAlternarRecolh
   }, []);
 
   const tags = contact?.tags ?? [];
+  const naoContatar = temEtiquetaNaoContatar(tags) || (summaryContactId === contactId && naoContatarNoNegocio);
   const displayName = rotuloParaAEquipe(contact, t);
 
   // `erro` PRIMEIRO, e não é detalhe: as três listas voltam a `null` quando a
@@ -991,6 +998,12 @@ export function CRMSidePanel({ conversation, recolhido = false, onAlternarRecolh
           {tagEditorOpen && contactId && (
             // Contexto de PESSOA: a etiqueta vai para `contacts.tags` (#2979).
             <ContactTagsEditor entityId={contactId} orgId={conversation.organization_id} tags={tags} />
+          )}
+          {naoContatar && (
+            // (C01, -c01.39) Só avisa: o envio da pessoa não é bloqueado; o automático, sim.
+            <p role="status" className="rounded-md border border-warning-border bg-warning-bg px-2 py-1 text-xs text-warning-fg">
+              {t("Não chamar: envios automáticos desligados")}
+            </p>
           )}
         </Card>
       </section>
