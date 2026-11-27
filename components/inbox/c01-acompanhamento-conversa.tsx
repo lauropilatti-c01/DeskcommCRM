@@ -3,8 +3,8 @@
 /**
  * (C01, c01.38) Painel "Acompanhamento" da conversa, montado em `InboxLayout.tsx`.
  *
- * Hoje tem a seção "Mensagem com hora marcada": a pessoa da equipe escreve o texto dela, escolhe
- * data e hora de Brasília, vê a prévia (data, hora, texto, para quem) e agenda. Se o cliente
+ * Na seção "Mensagem com hora marcada", a pessoa escolhe texto, modelo ou sequência, informa
+ * data e hora de Brasília, confere a prévia e agenda. Se o cliente
  * escrever antes do horário, a mensagem não sai. A lista mostra o que está marcado e o que
  * aconteceu, com Cancelar e Reprogramar. A regra mora em `lib/followup/c01-mensagem-agendada.ts`.
  *
@@ -23,11 +23,22 @@ import { useT } from "@/hooks/i18n/useT";
 import { apiClient } from "@/lib/api/client";
 import { randomId } from "@/lib/random-id";
 
+import {
+  CamposModeloAgendado,
+  prepararModelo,
+  referenciaModelo,
+  referenciaSequencia,
+  type EscolhaAgendada,
+  type OpcoesAgendamento,
+  type TipoDeAgendamento,
+} from "./c01-escolha-agendada";
+
 type Situacao =
   | "agendada"
   | "cliente_respondeu"
   | "cancelada"
   | "enviada"
+  | "sequencia_iniciada"
   | "nao_enviada"
   | "em_envio"
   | "sem_confirmacao";
@@ -40,7 +51,10 @@ interface Item {
   situacao: Situacao;
   motivo: string | null;
   enviada_em: string | null;
+  escolha?: EscolhaAgendada | { tipo: "texto" } | null;
 }
+type ConteudoDoAgendamento =
+  { texto: string } | { escolha: EscolhaAgendada; destino_confirmado: string };
 interface Lista {
   itens: Item[];
   destino: { nome: string | null; telefone: string | null };
@@ -51,6 +65,7 @@ const SITUACOES: Record<Situacao, string> = {
   cliente_respondeu: "Não vai sair: o cliente respondeu antes",
   cancelada: "Cancelada",
   enviada: "Enviada",
+  sequencia_iniciada: "Sequência iniciada",
   nao_enviada: "Não enviada",
   em_envio: "Enviando",
   sem_confirmacao: "Sem confirmação de envio",
@@ -59,6 +74,8 @@ const MOTIVOS = {
   lead_respondeu: "o cliente respondeu antes do horário",
   cancelada_pela_equipe: "cancelada pela equipe",
   reprogramada: "reprogramada",
+  escolha_indisponivel: "o modelo ou a sequência mudou ou ficou indisponível",
+  destino_mudou: "o destino da conversa mudou",
   janela_fechada: "a janela de 24 horas do WhatsApp fechou",
   outra_pessoa_assumiu: "outra pessoa assumiu a conversa",
   sem_acesso: "quem agendou não tem mais acesso à conversa",
@@ -83,7 +100,16 @@ const dataBr = (data: string) => data.split("-").reverse().join("/");
 
 function formularioVazio() {
   const { data, hora } = emBrasilia(Math.ceil((Date.now() + 3_600_000) / 900_000) * 900_000);
-  return { texto: "", data, hora, chave: randomId(), substituirId: null as string | null };
+  return {
+    texto: "",
+    data,
+    hora,
+    chave: randomId(),
+    substituirId: null as string | null,
+    tipo: "texto" as TipoDeAgendamento,
+    referencia: "",
+    valores: {} as Record<string, string>,
+  };
 }
 
 export function C01AcompanhamentoConversa({
@@ -109,16 +135,48 @@ export function C01AcompanhamentoConversa({
     refetchInterval: aberto ? 30_000 : false,
   });
 
+  const rota = `/api/v1/conversations/${conversationId}/c01-agendadas`;
+  const opcoes = useQuery({
+    queryKey: [...chave, "opcoes"],
+    queryFn: () =>
+      apiClient.get<{ data: OpcoesAgendamento }>(`${rota}?opcoes=1`).then((r) => r.data),
+    enabled: aberto && form.tipo !== "texto",
+  });
+  const modelos = opcoes.data?.modelos ?? [];
+  const sequencias = opcoes.data?.sequencias ?? [];
+  const selecionado =
+    form.tipo === "modelo" && modelos.find((m) => referenciaModelo(m) === form.referencia);
+  const modelo = selecionado ? prepararModelo(selecionado, form.valores) : null;
+  const sequencia =
+    form.tipo === "sequencia" && sequencias.find((f) => referenciaSequencia(f) === form.referencia);
+
+  const destino = lista.data?.destino;
+  const telefone = destino?.telefone;
+  let conteudo: ConteudoDoAgendamento | null = null;
+  if (form.tipo === "texto" && form.texto.trim()) conteudo = { texto: form.texto };
+  if (modelo?.completo && telefone?.trim())
+    conteudo = { escolha: modelo.escolha, destino_confirmado: telefone };
+  if (sequencia && telefone?.trim()) {
+    const { pointer_id, version_id, nome } = sequencia;
+    conteudo = {
+      escolha: { tipo: "sequencia", pointer_id, version_id, nome },
+      destino_confirmado: telefone,
+    };
+  }
+
   const agendar = useMutation({
-    mutationFn: () =>
-      apiClient.post(`/api/v1/conversations/${conversationId}/c01-agendadas`, {
-        texto: form.texto,
+    mutationFn: (pedido: ConteudoDoAgendamento) =>
+      apiClient.post(rota, {
+        ...pedido,
         data: form.data,
         hora: form.hora,
         chave: form.chave,
         substituir_id: form.substituirId,
       }),
-    onError: showApiError,
+    onError: (err) => {
+      showApiError(err);
+      if (form.tipo !== "texto") void qc.invalidateQueries({ queryKey: chave });
+    },
     onSuccess: () => {
       setForm(formularioVazio());
       void qc.invalidateQueries({ queryKey: chave });
@@ -136,9 +194,16 @@ export function C01AcompanhamentoConversa({
 
   const itens = lista.data?.itens ?? [];
   const marcada = itens.some((i) => i.situacao === "agendada");
-  const destino = lista.data?.destino;
   const podeAgendar =
-    form.texto.trim().length > 0 && !!form.data && !!form.hora && !agendar.isPending;
+    !!lista.data &&
+    !lista.isError &&
+    !!conteudo &&
+    (form.tipo === "texto" || !opcoes.isError) &&
+    !!form.data &&
+    !!form.hora &&
+    !agendar.isPending;
+  const estiloSeletor =
+    "block min-h-9 max-w-full w-full rounded-md border border-input bg-background px-2 text-sm";
 
   return (
     <details
@@ -150,6 +215,14 @@ export function C01AcompanhamentoConversa({
         <section className="space-y-3 py-2" aria-label={t("Mensagem com hora marcada")}>
           <h3 className="font-medium">{t("Mensagem com hora marcada")}</h3>
           {lista.isLoading && <p className="text-muted-foreground">{t("Carregando…")}</p>}
+          {lista.isError && (
+            <div role="alert">
+              {t("Não foi possível carregar os agendamentos.")}{" "}
+              <Button size="sm" variant="ghost" onClick={() => void lista.refetch()}>
+                {t("Tentar novamente")}
+              </Button>
+            </div>
+          )}
           {itens.length > 0 && (
             <ul className="space-y-2">
               {itens.map((i) => {
@@ -168,15 +241,24 @@ export function C01AcompanhamentoConversa({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() =>
+                          onClick={() => {
+                            const escolha = i.escolha;
                             setForm({
-                              texto: i.texto,
+                              ...formularioVazio(),
+                              texto: escolha && escolha.tipo !== "texto" ? "" : i.texto,
                               data,
                               hora,
-                              chave: randomId(),
                               substituirId: i.id,
-                            })
-                          }
+                              tipo: escolha?.tipo ?? "texto",
+                              referencia:
+                                escolha?.tipo === "modelo"
+                                  ? referenciaModelo(escolha)
+                                  : escolha?.tipo === "sequencia"
+                                    ? referenciaSequencia(escolha)
+                                    : "",
+                              valores: escolha?.tipo === "modelo" ? escolha.valores : {},
+                            });
+                          }}
                         >
                           {t("Reprogramar")}
                         </Button>
@@ -195,64 +277,169 @@ export function C01AcompanhamentoConversa({
               })}
             </ul>
           )}
-          {(!marcada || form.substituirId) && (
+          {lista.data && (!marcada || form.substituirId) && (
             <form
               className="space-y-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (podeAgendar) agendar.mutate();
+                if (podeAgendar && conteudo) agendar.mutate(conteudo);
               }}
             >
-              <Textarea
-                aria-label={t("Texto da mensagem")}
-                placeholder={t("O texto sai exatamente como você escrever.")}
-                value={form.texto}
-                maxLength={4096}
-                rows={3}
-                onChange={(e) => setForm({ ...form, texto: e.target.value })}
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  type="date"
-                  aria-label={t("Data")}
-                  className="w-auto"
-                  value={form.data}
-                  onChange={(e) => setForm({ ...form, data: e.target.value })}
-                />
-                <Input
-                  type="time"
-                  aria-label={t("Hora")}
-                  className="w-auto"
-                  value={form.hora}
-                  onChange={(e) => setForm({ ...form, hora: e.target.value })}
-                />
-                <span className="text-xs text-muted-foreground">{t("Horário de Brasília")}</span>
-              </div>
-              {form.texto.trim() && (
-                <p className="rounded-md bg-muted p-2 text-xs">
-                  {t("Prévia")}: {dataBr(form.data)} {form.hora} ({t("Brasília")})
-                  {destino
-                    ? ` · ${t("para")} ${[destino.nome, destino.telefone].filter(Boolean).join(" ")}`
-                    : ""}
-                  <br />
-                  {t("Se o cliente escrever antes desse horário, a mensagem não sai.")}
-                </p>
-              )}
-              <div className="flex gap-2">
-                <Button type="submit" size="sm" disabled={!podeAgendar}>
-                  {form.substituirId ? t("Reprogramar") : t("Agendar")}
-                </Button>
-                {form.substituirId && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setForm(formularioVazio())}
+              <fieldset className="space-y-2" disabled={agendar.isPending}>
+                <label className="block space-y-1 text-xs">
+                  <span>{t("Tipo de agendamento")}</span>
+                  <select
+                    className={estiloSeletor}
+                    value={form.tipo}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        tipo: e.target.value as TipoDeAgendamento,
+                        referencia: "",
+                        valores: {},
+                      })
+                    }
                   >
-                    {t("Voltar")}
-                  </Button>
+                    <option value="texto">{t("Texto")}</option>
+                    <option value="modelo">{t("Modelo de reabertura")}</option>
+                    <option value="sequencia">{t("Sequência")}</option>
+                  </select>
+                </label>
+                {form.tipo === "texto" && (
+                  <Textarea
+                    aria-label={t("Texto da mensagem")}
+                    placeholder={t("O texto sai exatamente como você escrever.")}
+                    value={form.texto}
+                    maxLength={4096}
+                    rows={3}
+                    onChange={(e) => setForm({ ...form, texto: e.target.value })}
+                  />
                 )}
-              </div>
+                {form.tipo !== "texto" &&
+                  (opcoes.isError ? (
+                    <div role="alert" className="text-sm">
+                      {t("Não foi possível carregar as opções.")}{" "}
+                      <Button
+                        size="sm"
+                        type="button"
+                        variant="ghost"
+                        onClick={() => void opcoes.refetch()}
+                      >
+                        {t("Tentar novamente")}
+                      </Button>
+                    </div>
+                  ) : opcoes.isLoading ? (
+                    <p role="status">{t("Carregando…")}</p>
+                  ) : (
+                    <label className="block space-y-1 text-xs">
+                      <span>
+                        {form.tipo === "modelo" ? t("Modelo aprovado") : t("Sequência publicada")}
+                      </span>
+                      <select
+                        className={estiloSeletor}
+                        value={selecionado || sequencia ? form.referencia : ""}
+                        onChange={(e) =>
+                          setForm({ ...form, referencia: e.target.value, valores: {} })
+                        }
+                      >
+                        <option value="">
+                          {form.tipo === "modelo" && !modelos.length
+                            ? t("Nenhum modelo aprovado neste canal")
+                            : form.tipo === "sequencia" && !sequencias.length
+                              ? t("Nenhuma sequência disponível")
+                              : t("Selecione uma opção")}
+                        </option>
+                        {form.tipo === "modelo"
+                          ? modelos.map((m) => (
+                              <option key={referenciaModelo(m)} value={referenciaModelo(m)}>
+                                {m.nome} · {m.idioma}
+                              </option>
+                            ))
+                          : sequencias.map((f) => (
+                              <option key={referenciaSequencia(f)} value={referenciaSequencia(f)}>
+                                {f.nome}
+                              </option>
+                            ))}
+                      </select>
+                    </label>
+                  ))}
+                {form.referencia &&
+                  !opcoes.isLoading &&
+                  !opcoes.isError &&
+                  !selecionado &&
+                  !sequencia && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      {t("A opção anterior mudou. Escolha uma versão disponível.")}
+                    </p>
+                  )}
+                {modelo && (
+                  <CamposModeloAgendado
+                    modelo={modelo}
+                    valores={form.valores}
+                    onChange={(valores) => setForm({ ...form, valores })}
+                  />
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="date"
+                    aria-label={t("Data")}
+                    className="w-auto"
+                    value={form.data}
+                    onChange={(e) => setForm({ ...form, data: e.target.value })}
+                  />
+                  <Input
+                    type="time"
+                    aria-label={t("Hora")}
+                    className="w-auto"
+                    value={form.hora}
+                    onChange={(e) => setForm({ ...form, hora: e.target.value })}
+                  />
+                  <span className="text-xs text-muted-foreground">{t("Horário de Brasília")}</span>
+                </div>
+                {((form.tipo === "texto" && form.texto.trim()) || modelo || sequencia) && (
+                  <div className="space-y-1 rounded-md bg-muted p-2 text-xs">
+                    <p>
+                      {t("Prévia")}: {dataBr(form.data)} {form.hora} ({t("Brasília")})
+                      {destino &&
+                        ` · ${t("para")} ${[destino.nome, destino.telefone].filter(Boolean).join(" ")}`}
+                    </p>
+                    {form.tipo !== "texto" && !telefone?.trim() && (
+                      <p role="alert">
+                        {t("Esta conversa não tem um telefone para confirmar o agendamento.")}
+                      </p>
+                    )}
+                    {form.tipo === "texto" && (
+                      <p className="break-words whitespace-pre-wrap">{form.texto}</p>
+                    )}
+                    {sequencia && (
+                      <p>
+                        {sequencia.nome} · {t("A sequência começa no horário marcado.")}{" "}
+                        {t("O primeiro envio depende das regras da sequência e do canal.")}
+                      </p>
+                    )}
+                    <p>
+                      {form.tipo === "sequencia"
+                        ? t("Se o cliente responder antes, a sequência não começa.")
+                        : t("Se o cliente escrever antes desse horário, a mensagem não sai.")}
+                    </p>
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <Button type="submit" size="sm" disabled={!podeAgendar}>
+                    {form.substituirId ? t("Reprogramar") : t("Agendar")}
+                  </Button>
+                  {form.substituirId && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setForm(formularioVazio())}
+                    >
+                      {t("Voltar")}
+                    </Button>
+                  )}
+                </div>
+              </fieldset>
             </form>
           )}
         </section>

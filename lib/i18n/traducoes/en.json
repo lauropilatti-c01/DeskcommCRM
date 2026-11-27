@@ -9345,5 +9345,22 @@
   "Não chamar: envios automáticos desligados": "Do not contact: automatic messages off",
   "Este contato está marcado como não chamar. Nada foi agendado.": "This contact is marked as do not contact. Nothing was scheduled.",
   "o contato está marcado como não chamar": "the contact is marked as do not contact",
-  "Etiqueta não chamar: envios automáticos desligados": "Do-not-contact tag: automatic messages off"
+  "Etiqueta não chamar: envios automáticos desligados": "Do-not-contact tag: automatic messages off",
+  "Sequência iniciada": "Sequence started",
+  "o modelo ou a sequência mudou ou ficou indisponível": "the template or sequence changed or became unavailable",
+  "o destino da conversa mudou": "the conversation recipient changed",
+  "Não foi possível carregar os agendamentos.": "Couldn’t load scheduled messages.",
+  "Modelo de reabertura": "Reopening template",
+  "Sequência": "Sequence",
+  "Não foi possível carregar as opções.": "Couldn’t load the options.",
+  "Sequência publicada": "Published sequence",
+  "Nenhum modelo aprovado neste canal": "No approved templates for this channel",
+  "Nenhuma sequência disponível": "No sequences available",
+  "A opção anterior mudou. Escolha uma versão disponível.": "The previous option changed. Select an available version.",
+  "A sequência começa no horário marcado.": "The sequence starts at the scheduled time.",
+  "Se o cliente responder antes, a sequência não começa.": "If the customer replies earlier, the sequence won’t start.",
+  "O modelo ou a sequência mudou ou está indisponível. Confira a prévia de novo.": "The template or sequence changed or is unavailable. Review the preview again.",
+  "O conteúdo do modelo ultrapassa o limite para agendamento.": "The template content exceeds the scheduling limit.",
+  "Esta conversa não tem um telefone para confirmar o agendamento.": "This conversation has no phone number to confirm the scheduled message.",
+  "O primeiro envio depende das regras da sequência e do canal.": "The first send depends on the sequence and channel rules."
 }

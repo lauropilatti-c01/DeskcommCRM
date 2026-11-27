@@ -136,4 +136,13 @@ describe("enrollFollowupFlow", () => {
     const mesmoTipo = await enrollFollowupFlow(fakeDb(pointer, grafoC01) as never, { ...base, c01Manual: "controle" });
     expect(mesmoTipo.ok).toBe(true);
   });
+  it("agenda a versão escolhida sob o id do pedido e recusa se a versão ativa mudou", async()=>{
+    const pointer={id:POINTER,organization_id:ORG,status:"active",active_version_id:VERSION};
+    const common={organizationId:ORG,pointerId:POINTER,contactId:CONTACT,actorUserId:null,requestId:"pedido-1"};
+    const id=randomUUID();
+    const certo=await enrollFollowupFlow(fakeDb(pointer) as never,{...common,scheduled:{versionId:VERSION,enrollmentId:id}});
+    expect(certo).toMatchObject({ok:true,enrollment:{id,version_id:VERSION}});
+    const outro=await enrollFollowupFlow(fakeDb(pointer) as never,{...common,scheduled:{versionId:randomUUID(),enrollmentId:id}});
+    expect(outro).toMatchObject({ok:false,code:"versao_mudou"});
+  });
 });
