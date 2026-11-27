@@ -36,7 +36,7 @@ vi.mock("@/lib/supabase/admin", () => ({
       };
       let ehCarimbo = false;
       const c: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "not", "gt", "lte", "order", "limit", "is", "or"]) c[m] = () => c;
+      for (const m of ["select", "eq", "not", "gt", "lte", "order", "limit", "contains", "is", "or"]) c[m] = () => c;
       c.update = (valores: Record<string, unknown>) => {
         if (tabela !== "calendar_appointments") return c;
         ehCarimbo = true;
