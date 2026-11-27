@@ -20,7 +20,7 @@ import {
 } from "@/hooks/inbox/useConversationsRealtime";
 import { useConversation, isNotFound } from "@/hooks/inbox/useConversation";
 // C01: a lista ganha a opção de quadro, com as mesmas props (c01-QuadroDaInbox.tsx).
-import { C01ListaOuQuadro, C01QuadroLadoALado } from "./c01-QuadroDaInbox";
+import { C01ListaOuQuadro } from "./c01-QuadroDaInbox";
 import { BarraDeAcoesEmLote } from "./BarraDeAcoesEmLote";
 import { InboxFilters, type InboxFiltersValue, type InboxTab } from "./InboxFilters";
 import { ChatThread } from "./ChatThread";
@@ -703,16 +703,19 @@ export function InboxLayout({
     <div
       ref={gradeRef}
       className={cn(
-        "grid relative h-[calc(100dvh-3.5rem-var(--space-6)-max(var(--space-6),var(--rodape-ocupado,0px)))] w-full grid-cols-1 md:grid-cols-[300px_1fr]",
+        "grid relative h-[calc(100dvh-3.5rem-var(--space-6)-max(var(--space-6),var(--rodape-ocupado,0px)))] w-full grid-cols-1",
+        !quadro && "md:grid-cols-[300px_1fr]",
         // Recolhido (issue #3004), a terceira trilha vira o trilho estreito do
         // botão de expandir e a conversa fica com o que era da ficha. Duas
         // listas em vez de uma classe com valor em variável: o Tailwind precisa
         // do literal para gerar o CSS.
-        painelRecolhido
+        !quadro && (painelRecolhido
           ? "xl:grid-cols-[272px_1fr_2.75rem] 2xl:grid-cols-[300px_1fr_2.75rem]"
-          : "xl:grid-cols-[272px_1fr_296px] 2xl:grid-cols-[300px_1fr_320px]",
+          : "xl:grid-cols-[272px_1fr_296px] 2xl:grid-cols-[300px_1fr_320px]"),
+        // No quadro a ficha abre sob demanda, deixando espaço para as etapas e a conversa.
+        quadro && selectedId && "md:grid-cols-[minmax(0,1fr)_minmax(min(62%,26rem),1fr)]",
       )}
-      style={estiloDaGrade}
+      style={quadro ? undefined : estiloDaGrade}
       /*
        * O ESTADO DO TEMPO REAL, LEGÍVEL DE FORA — mesmo par que o dossiê do lead
        * já publica (`LeadDossier`), e pela mesma razão: quando a entrega morre,
@@ -751,7 +754,7 @@ export function InboxLayout({
       */}
       <div
         className={cn(
-          "h-full min-h-0 flex-col border-r border-border md:flex",
+          "h-full min-h-0 min-w-0 flex-col border-r border-border md:flex",
           colunas.lista,
         )}
       >
@@ -773,6 +776,7 @@ export function InboxLayout({
         <div className="min-h-0 flex-1 overflow-hidden">
           <C01ListaOuQuadro
             quadro={quadro}
+            ladoALado={faixa !== null}
             onQuadro={setQuadro}
             listQuery={listQ}
             filters={filters}
@@ -811,6 +815,7 @@ export function InboxLayout({
         className={cn(
           "h-full min-h-0 min-w-0 flex-col md:flex",
           colunas.conversa,
+          quadro && !selectedId && "md:hidden",
         )}
       >
         {/*
@@ -820,21 +825,28 @@ export function InboxLayout({
           conversa, e só aparece quando há uma.
         */}
         {selectedId && (
-          <div className="flex items-center gap-1 border-b border-border px-1 py-1 md:hidden">
+          <div className={cn("flex items-center gap-1 border-b border-border px-1 py-1", !quadro && "md:hidden")}>
             <Button
               variant="ghost"
               size="sm"
               className="h-9 gap-1 px-2"
-              onClick={() => handleSelect(null)}
+              onClick={() => {
+                handleSelect(null);
+                if (quadro) {
+                  requestAnimationFrame(() => gradeRef.current?.querySelector<HTMLButtonElement>(
+                    `[data-conversation-id="${CSS.escape(selectedId)}"]`,
+                  )?.focus());
+                }
+              }}
             >
               <CaretLeft size={16} />
-              {t("Conversas")}
+              {quadro && faixa ? t("Voltar ao quadro") : t("Conversas")}
             </Button>
             <div className="flex-1" />
             {selectedConversation && (
               <Sheet open={fichaAberta} onOpenChange={setFichaAberta}>
                 <SheetTrigger asChild>
-                  <Button variant="ghost" size="sm" className="h-9 gap-1 px-2 xl:hidden">
+                  <Button variant="ghost" size="sm" className="h-9 gap-1 px-2">
                     <IdentificationCard size={16} />
                     {t("Ficha")}
                   </Button>
@@ -845,15 +857,6 @@ export function InboxLayout({
                 </SheetContent>
               </Sheet>
             )}
-          </div>
-        )}
-        {/* (C01, -c01.39) No computador, a volta ao quadro largo, que ficou montado no mesmo lugar. */}
-        {quadro && selectedId && (
-          <div className="hidden items-center border-b border-border px-1 py-1 md:flex">
-            <Button variant="ghost" size="sm" className="h-9 gap-1 px-2 lg:h-7" onClick={() => handleSelect(null)}>
-              <CaretLeft size={16} />
-              {t("Voltar ao quadro")}
-            </Button>
           </div>
         )}
         {selectedConversation ? (
@@ -973,24 +976,15 @@ export function InboxLayout({
         )}
       </div>
 
-      {/* (C01, -c01.39) O quadro largo cobre a conversa e a ficha (da 2ª trilha ao fim):
-          posição absoluta numa área da grade, então não entra no fluxo das colunas. */}
-      {quadro && (
-        <C01QuadroLadoALado
-          listQuery={listQ}
-          selectedId={selectedId}
-          onSelect={handleSelect}
-          className="absolute inset-0 z-10 md:col-[2/-1]"
-        />
+      {!quadro && (
+        <div className="hidden h-full min-h-0 min-w-0 xl:block">
+          <CRMSidePanel
+            conversation={selectedConversation}
+            recolhido={painelRecolhido}
+            onAlternarRecolhido={alternarPainelDoContato}
+          />
+        </div>
       )}
-
-      <div className="hidden h-full min-h-0 min-w-0 xl:block">
-        <CRMSidePanel
-          conversation={selectedConversation}
-          recolhido={painelRecolhido}
-          onAlternarRecolhido={alternarPainelDoContato}
-        />
-      </div>
 
       {/*
         AS DUAS DIVISÓRIAS (#2579) — só a partir do `md`, quando as colunas
@@ -1003,7 +997,7 @@ export function InboxLayout({
         ficha), o que evita medir a conversa para saber onde a terceira trilha
         começa.
       */}
-      {efetivas && (
+      {!quadro && efetivas && (
         <>
           <span
             role="separator"
@@ -1026,7 +1020,7 @@ export function InboxLayout({
               className="w-px bg-border transition-colors group-hover:bg-primary group-focus-visible:bg-primary"
             />
           </span>
-          {faixa?.temFicha && !painelRecolhido && !(quadro && !selectedId) && (
+          {faixa?.temFicha && !painelRecolhido && (
             <span
               role="separator"
               aria-orientation="vertical"

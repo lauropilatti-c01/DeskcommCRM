@@ -7,16 +7,8 @@
  * cartão chama o mesmo `onSelect(id)` da lista, que abre o histórico e a
  * resposta ao lado. A regra de coluna mora em `lib/inbox/c01-quadro.ts`.
  *
- * Uma coluna por vez, escolhida no seletor, porque a coluna da lista tem de 240
- * a 520 px: sete colunas lado a lado não cabem nem no computador. O seletor diz
- * a contagem de todas. A escolha fica no estado deste componente, que continua
- * montado quando o celular troca para a conversa (a lista só é escondida), então
- * ao voltar a coluna é a mesma.
- *
- * (C01, -c01.39) No computador, `C01QuadroLadoALado` mostra as colunas lado a
- * lado na largura da conversa e da ficha, enquanto nenhuma conversa está aberta.
- * Ele fica montado (só invisível) com a conversa aberta, para voltar no mesmo
- * lugar. No celular nada muda: só o seletor de uma coluna por vez.
+ * No computador o quadro usa a largura disponível e permanece ao lado da
+ * conversa. No celular, mantém a coluna escolhida ao abrir e voltar do chat.
  */
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 
@@ -47,10 +39,10 @@ const botaoDoSeletor =
 export function C01ListaOuQuadro({
   quadro: quadroDeFora,
   onQuadro,
+  ladoALado = false,
   ...props
-}: PropsDaLista & { quadro?: boolean; onQuadro?: (quadro: boolean) => void }) {
+}: PropsDaLista & { quadro?: boolean; ladoALado?: boolean; onQuadro?: (quadro: boolean) => void }) {
   const t = useT();
-  // (C01, -c01.39) Controlado pelo InboxLayout, que também desenha o quadro largo.
   const [quadroInterno, setQuadroInterno] = useState(false);
   const quadro = quadroDeFora ?? quadroInterno;
   const setQuadro = onQuadro ?? setQuadroInterno;
@@ -68,7 +60,16 @@ export function C01ListaOuQuadro({
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {quadro ? (
+        {!quadro ? (
+          <ConversationList {...props} />
+        ) : ladoALado ? (
+          <C01QuadroLadoALado
+            listQuery={props.listQuery}
+            selectedId={props.selectedId}
+            onSelect={props.onSelect}
+            onVisibleChange={props.onVisibleChange}
+          />
+        ) : (
           <QuadroDaInbox
             listQuery={props.listQuery}
             selectedId={props.selectedId}
@@ -77,8 +78,6 @@ export function C01ListaOuQuadro({
             coluna={coluna}
             onColuna={setColuna}
           />
-        ) : (
-          <ConversationList {...props} />
         )}
       </div>
     </div>
@@ -202,25 +201,24 @@ function avisoDaConsulta(q: PropsDaLista["listQuery"], total: number, t: (s: str
 const corDaColuna = (c: ColunaDoQuadro, n: number) =>
   c === "alerta" && n > 0 ? "border-amber-500/40 bg-amber-500/10 text-text" : "border-border text-text-muted hover:text-text";
 
-/**
- * (C01, -c01.39) As colunas lado a lado, do `md` para cima (no celular é
- * `hidden`); o InboxLayout o põe sobre a conversa e a ficha. Com uma conversa
- * aberta fica montado e invisível, então a rolagem de cada coluna se mantém.
- */
+/** Uma única instância do quadro preserva a rolagem ao alternar entre conversas. */
 export function C01QuadroLadoALado({
   listQuery: q,
   selectedId,
   onSelect,
-  className,
-}: Pick<PropsDaLista, "listQuery" | "selectedId" | "onSelect"> & { className?: string }) {
+  onVisibleChange,
+}: Pick<PropsDaLista, "listQuery" | "selectedId" | "onSelect" | "onVisibleChange">) {
   const t = useT();
   const dados = useQuadroCarregado(q);
   const { quadro } = dados;
+  useEffect(() => {
+    onVisibleChange?.(COLUNAS_DO_QUADRO.flatMap((c) => quadro.colunas[c].map((cartao) => cartao.conversa.id)));
+  }, [onVisibleChange, quadro]);
   const aviso = avisoDaConsulta(q, quadro.total, t);
   return (
     <div
       data-testid="quadro-lado-a-lado"
-      className={cn("hidden min-h-0 min-w-0 flex-col bg-background md:flex", selectedId && "invisible", className)}
+      className="flex h-full min-h-0 min-w-0 flex-col bg-background"
     >
       {aviso}
       {!aviso && (
@@ -231,7 +229,12 @@ export function C01QuadroLadoALado({
             </div>
             <CarregarMais q={q} />
           </div>
-          <div className="flex min-h-0 flex-1 overflow-x-auto">
+          <div
+            role="group"
+            aria-label={t("Colunas do quadro")}
+            tabIndex={0}
+            className="flex min-h-0 flex-1 overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+          >
             {COLUNAS_DO_QUADRO.map((c) => {
               const cartoes = quadro.colunas[c];
               const n = cartoes.length;

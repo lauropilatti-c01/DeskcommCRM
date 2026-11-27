@@ -2,15 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-/**
- * C01 (c01.39) — o quadro lado a lado dentro do InboxLayout montado de verdade.
- *
- * No modo lista nada muda (nem nasce o quadro largo). No modo quadro, o largo
- * ocupa a conversa e a ficha; o clique no cartão abre a conversa na mesma
- * página e "Voltar ao quadro" devolve o MESMO quadro, sem remontar (a rolagem
- * de cada coluna fica onde estava). Dados fictícios.
- */
-
+/** Inbox montada com duas conversas fictícias para verificar navegação e resposta. */
 const { ORG, CONV_A, CONV_B, linha } = vi.hoisted(() => {
   const ORG = "00000000-0000-4000-8000-0000000039aa";
   const CONV_A = "00000000-0000-4000-8000-0000000039a1";
@@ -99,7 +91,10 @@ function montar() {
 }
 
 describe("C01 — quadro lado a lado na Inbox (c01.39)", () => {
-  beforeEach(() => window.history.replaceState(null, "", "/app/inbox"));
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/app/inbox");
+    Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
+  });
 
   it("modo lista: a lista de sempre, sem quadro largo", () => {
     montar();
@@ -108,26 +103,42 @@ describe("C01 — quadro lado a lado na Inbox (c01.39)", () => {
     expect(screen.queryByRole("button", { name: "Voltar ao quadro" })).toBeNull();
   });
 
-  it("modo quadro: o largo cobre a conversa e a ficha; o cartão abre a conversa e a volta é ao mesmo quadro", async () => {
+  it("computador: alterna a conversa ao lado pelo mesmo quadro e conserva a rolagem", async () => {
     montar();
     fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
-    const largo = screen.getByTestId("quadro-lado-a-lado");
-    expect(largo.className).toContain("md:col-[2/-1]");
-    expect(largo.className).not.toContain("invisible");
-    // No celular continua o seletor de uma coluna por vez, na coluna da lista.
-    expect(screen.getByRole("group", { name: "Colunas do quadro" })).toBeInTheDocument();
-
-    const negociacao = within(largo).getByTestId("coluna-larga-negociacao");
-    fireEvent.click(negociacao.querySelector(`[data-conversation-id="${CONV_A}"]`) as HTMLElement);
-    await waitFor(() => expect(screen.getByTestId("composer")).toHaveAttribute("data-conversa", CONV_A));
-    expect(window.location.search).toBe(`?id=${CONV_A}`);
-    expect(screen.getByTestId("quadro-lado-a-lado")).toBe(largo);
-    expect(largo.className).toContain("invisible");
-
+    const quadro = screen.getByTestId("quadro-lado-a-lado");
+    const colunas = within(quadro).getByRole("group", { name: "Colunas do quadro" });
+    colunas.scrollLeft = 280;
+    expect(within(quadro).getAllByRole("region")).toHaveLength(8);
+    expect(screen.queryByTestId("coluna-alerta")).toBeNull();
+    for (const id of [CONV_A, CONV_B]) {
+      const cartao = quadro.querySelector<HTMLButtonElement>(`[data-conversation-id="${id}"]`)!;
+      expect(document.querySelectorAll(`[data-conversation-id="${id}"]`)).toHaveLength(1);
+      fireEvent.click(cartao);
+      await waitFor(() => expect(screen.getByTestId("composer")).toHaveAttribute("data-conversa", id));
+      expect(window.location.search).toBe(`?id=${id}`);
+      expect(screen.getByTestId("quadro-lado-a-lado")).toBe(quadro);
+      expect(quadro).toBeVisible();
+      expect(colunas.scrollLeft).toBe(280);
+      expect(screen.getByRole("button", { name: "Ficha" })).toBeInTheDocument();
+    }
     fireEvent.click(screen.getByRole("button", { name: "Voltar ao quadro" }));
     await waitFor(() => expect(screen.queryByTestId("composer")).toBeNull());
     expect(window.location.search).toBe("");
-    expect(screen.getByTestId("quadro-lado-a-lado")).toBe(largo);
-    expect(largo.className).not.toContain("invisible");
+    expect(screen.getByTestId("quadro-lado-a-lado")).toBe(quadro);
+  });
+
+  it("celular: volta para a coluna escolhida depois de abrir a conversa", async () => {
+    Object.defineProperty(window, "innerWidth", { value: 375, configurable: true });
+    montar();
+    fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
+    expect(screen.queryByTestId("quadro-lado-a-lado")).toBeNull();
+    const negociacao = screen.getByTestId("coluna-negociacao");
+    fireEvent.click(negociacao);
+    fireEvent.click(document.querySelector(`[data-conversation-id="${CONV_A}"]`)!);
+    await waitFor(() => expect(screen.getByTestId("composer")).toHaveAttribute("data-conversa", CONV_A));
+    fireEvent.click(screen.getByRole("button", { name: "Conversas" }));
+    await waitFor(() => expect(screen.queryByTestId("composer")).toBeNull());
+    expect(negociacao).toHaveAttribute("aria-pressed", "true");
   });
 });

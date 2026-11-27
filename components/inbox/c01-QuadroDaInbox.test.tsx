@@ -151,11 +151,10 @@ describe("C01 — quadro lado a lado no computador (c01.39)", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("as oito colunas lado a lado, cada uma com o que está carregado nela; só do md para cima", () => {
+  it("as oito colunas lado a lado, cada uma com o que está carregado nela", () => {
     render(<C01QuadroLadoALado listQuery={consulta() as never} selectedId={null} onSelect={vi.fn()} />);
     const quadro = screen.getByTestId("quadro-lado-a-lado");
-    expect(quadro.className).toContain("hidden");
-    expect(quadro.className).toContain("md:flex");
+    expect(quadro).toBeVisible();
     const colunas = within(quadro).getAllByRole("region");
     expect(colunas.map((c) => c.getAttribute("aria-label"))).toEqual([
       "Alerta", "Abordagem", "Apresentação", "Negociação", "Aguardando Pagamento", "Follow-up", "Agendado", "Sem etapa",
@@ -165,10 +164,10 @@ describe("C01 — quadro lado a lado no computador (c01.39)", () => {
     expect(screen.getByTestId("contagem-do-quadro")).toHaveTextContent("Carregadas: 4 · Fora do quadro (Ganho ou Perdido): 1");
     expect(screen.getByRole("button", { name: "Carregar mais" })).toBeInTheDocument();
     // O seletor de uma coluna por vez é do celular: aqui não existe.
-    expect(screen.queryByRole("group", { name: "Colunas do quadro" })).toBeNull();
+    expect(screen.queryByTestId("coluna-alerta")).toBeNull();
   });
 
-  it("o clique no cartão abre a conversa; com ela aberta, o quadro fica montado e invisível", () => {
+  it("o clique no cartão abre a conversa; com ela aberta, o quadro continua montado e visível", () => {
     const onSelect = vi.fn();
     const { container, rerender } = render(
       <C01QuadroLadoALado listQuery={consulta() as never} selectedId={null} onSelect={onSelect} />,
@@ -178,7 +177,7 @@ describe("C01 — quadro lado a lado no computador (c01.39)", () => {
     const antes = screen.getByTestId("quadro-lado-a-lado");
     rerender(<C01QuadroLadoALado listQuery={consulta() as never} selectedId="c-agendado" onSelect={onSelect} />);
     expect(screen.getByTestId("quadro-lado-a-lado")).toBe(antes);
-    expect(antes.className).toContain("invisible");
+    expect(antes).toBeVisible();
   });
 
   it("modo lista: a lista recebe as mesmas props de antes, sem nada do quadro", () => {
