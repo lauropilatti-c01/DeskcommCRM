@@ -29,8 +29,12 @@ export const ehTipoC01CP = (v: unknown): v is TipoC01CP => v === "controle" || v
  */
 export const PARAMETROS_C01_CP = {
   controle: { primeiraEsperaMin: 40, segundoToqueHoraBrasilia: 10, toques: 2 },
-  /** Toque n sai `esperasMin[n-1]` depois do anterior (o 1º, depois de ligar). Toques = tamanho da lista. */
-  pagamento: { esperasMin: [20, 120] as readonly number[] },
+  /**
+   * Toque n sai `esperasMin[n-1]` depois do anterior (o 1º, depois de ligar). Sequência da Pri (23/11):
+   * 20 min, 2 h, 30 min, 2 h. O fluxo publicado tem de 1 a 4 mensagens; com menos, termina no nó final
+   * (c01.39: os toques 3 e 4 só existem quando o fluxo ganhar as mensagens, com o OK do Lauro aos textos).
+   */
+  pagamento: { esperasMin: [20, 120, 30, 120] as readonly number[] },
   /** Faixa de envio em Brasília: 8h inclusive, 21h exclusive. */
   faixa: { inicio: 8, fim: 21 },
   /** Folga para o texto livre caber dentro das 24 h da última mensagem do cliente. */
@@ -317,7 +321,7 @@ const TEXTOS_DO_FLUXO = {
       aprovacao: "O fluxo de Pagamento está publicado sem a data de ativação aprovada.",
       gatilho: "O fluxo de Pagamento precisa começar pelo gatilho manual e parar quando o cliente responde.",
       passos: "O fluxo de Pagamento só pode ter mensagens de texto fixo ou modelo aprovado.",
-      quantidade: "O fluxo de Pagamento precisa ter uma mensagem para cada espera configurada.",
+      quantidade: "O fluxo de Pagamento precisa ter de 1 a 4 mensagens.",
     },
 } as const;
 
@@ -330,8 +334,10 @@ export function formaDoFluxoC01CP(tipo: TipoC01CP, triggerConfig: unknown, nodes
   if (nodes.some((n) => !["trigger", "action", "end"].includes(String(n.type))) ||
       nodes.some((n) => n.type === "action" && n.config?.mode !== "text" && n.config?.mode !== "template"))
     return textos.passos;
-  const esperadas = tipo === "controle" ? PARAMETROS_C01_CP.controle.toques : PARAMETROS_C01_CP.pagamento.esperasMin.length;
-  if (nodes.filter((n) => n.type === "action").length !== esperadas) return textos.quantidade;
+  const acoes = nodes.filter((n) => n.type === "action").length;
+  // Pagamento aceita menos mensagens que esperas (c01.39): o fluxo de 2 segue valendo até ganhar as novas.
+  const cabe = tipo === "controle" ? acoes === PARAMETROS_C01_CP.controle.toques : acoes >= 1 && acoes <= PARAMETROS_C01_CP.pagamento.esperasMin.length;
+  if (!cabe) return textos.quantidade;
   return null;
 }
 
