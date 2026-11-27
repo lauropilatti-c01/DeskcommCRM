@@ -1,6 +1,7 @@
 /**
- * (C01, -c01.39) PEDIDO 8 NO TURNO INTEIRO: o preço com o link da página de oferta que a
- * consulta deste turno devolveu passa a conversa à fila da equipe no fim do turno, sem
+ * (C01, -c01.39) PEDIDO 8 NO TURNO INTEIRO: o preço e o link da página de oferta que a
+ * consulta deste turno devolveu, aceitos pelo canal neste turno (na mesma bolha ou em
+ * bolhas separadas), passam a conversa à fila da equipe no fim do turno, uma vez, sem
  * aviso ao lead, quando `settings.c01_passagem_apos_preco` está ligada.
  *
  * Contra Postgres real, com modelo, base externa e canal falsos (molde de
@@ -31,7 +32,9 @@ const ANTES = new Date(AGORA.getTime() - 5 * 60_000);
 const CONEXAO = randomUUID();
 const ENFASE = "enfase-ficticia";
 const PAGINA = "https://pagina.exemplo.com.br/oferta-ficticia";
-const PRECO = `O plano sai por R$ 100 por mês. Pode garantir por aqui: ${PAGINA}`;
+const SO_PRECO = "O plano sai por R$ 100 por mês.";
+const SO_LINK = `Pode garantir por aqui: ${PAGINA}`;
+const PRECO = `${SO_PRECO} ${SO_LINK}`;
 const CONSULTA = { tabela: "agente_pagina", filtros: [{ coluna: "enfase_id", operador: "eq", valor: ENFASE }] };
 
 vi.mock("@/lib/agent-engine/edge/crm/mcp-tools", async (importOriginal) => ({
@@ -49,7 +52,7 @@ vi.mock("@/lib/agent-engine/edge/crm/mcp-tools", async (importOriginal) => ({
                 schema: "c01",
                 tabela: "agente_pagina",
                 conexao: { id: CONEXAO },
-                linhas: [{ enfase_id: ENFASE, plano_id: "plano-ficticio", pode_afirmar: true, link_cartao: PAGINA }],
+                linhas: [{ enfase_id: ENFASE, plano_id: "plano-ficticio", pode_afirmar: true, link_cartao: PAGINA, valor_parcela: 100 }],
               }),
             },
           ],
@@ -112,7 +115,10 @@ afterAll(async () => {
 });
 
 /** Uma organização nova por cenário: conversa com a IA, um negócio aberto da ênfase. */
-async function cenario(chave: unknown) {
+async function cenario(
+  chave: unknown,
+  canal: { queued?: boolean; aoEnviar?: (ids: { contact: string; conv: string }) => Promise<void> } = {},
+) {
   const ids = {
     org: randomUUID(), contact: randomUUID(), session: randomUUID(), conv: randomUUID(),
     agent: randomUUID(), version: randomUUID(), pipeline: randomUUID(), stage: randomUUID(), lead: randomUUID(),
@@ -160,8 +166,8 @@ async function cenario(chave: unknown) {
   const enviados: string[] = [];
   let chamadasDoModelo = 0;
 
-  /** Um turno para a mensagem `pedido` do lead; o modelo consulta e manda `corpo`. */
-  async function turno(pedido: string, corpo: string) {
+  /** Um turno para a mensagem `pedido` do lead; o modelo consulta e manda cada bolha de `corpos`. */
+  async function turno(pedido: string, ...corpos: string[]) {
     const inbound = randomUUID();
     await pool.query(
       "insert into messages(id,organization_id,conversation_id,channel_session_id,contact_id,type,direction,status,body,sent_via,sent_at) values($1,$2,$3,$4,$5,'text','inbound','delivered',$6,'external_device',$7)",
@@ -181,7 +187,7 @@ async function cenario(chave: unknown) {
       if (JSON.stringify(options.prompt).includes(m.turno.CHECKPOINT_INSTRUCTION)) return texto(FECHAMENTO);
       const n = etapa++;
       if (n === 0) return chamada("crm_query_external_data", CONSULTA);
-      if (n === 1) return chamada("send_message", { body: corpo });
+      if (n <= corpos.length) return chamada("send_message", { body: corpos[n - 1] });
       return texto(FECHAMENTO);
     };
     const handler = m.turno.createInboundTurnHandler({
@@ -201,15 +207,17 @@ async function cenario(chave: unknown) {
           send: async (i: ChannelSendInput) => {
             const id = randomUUID(), key = randomUUID();
             enviados.push(i.body);
+            // `queued`: a linha que o CRM segura com a sessão do canal fora, sem o provedor.
             await pool.query(
-              "insert into messages(id,organization_id,conversation_id,channel_session_id,contact_id,type,direction,status,body,external_id,sent_at) values($1,$2,$3,$4,$5,'text','outbound','sent',$6,$7,now())",
-              [id, ids.org, ids.conv, ids.session, ids.contact, i.body, `ficticio-${id}`],
+              "insert into messages(id,organization_id,conversation_id,channel_session_id,contact_id,type,direction,status,body,external_id,sent_at) values($1,$2,$3,$4,$5,'text','outbound',$6,$7,$8,now())",
+              [id, ids.org, ids.conv, ids.session, ids.contact, canal.queued ? "queued" : "sent", i.body, `ficticio-${id}`],
             );
             await pool.query(
-              "insert into send_ledger(id,organization_id,contact_id,job_id,seq,body_hash,status,crm_message_id) values($1,$2,$3,$4,$5,$6,'accepted',$7)",
-              [key, ids.org, ids.contact, i.jobId, i.seq, createHash("sha256").update(i.body).digest("hex"), id],
+              "insert into send_ledger(id,organization_id,contact_id,job_id,seq,body_hash,status,crm_message_id) values($1,$2,$3,$4,$5,$6,$7,$8)",
+              [key, ids.org, ids.contact, i.jobId, i.seq, createHash("sha256").update(i.body).digest("hex"), canal.queued ? "queued" : "accepted", id],
             );
-            return { kind: "sent", idempotencyKey: key, messageId: id };
+            await canal.aoEnviar?.(ids);
+            return { kind: canal.queued ? "queued" : "sent", idempotencyKey: key, messageId: id };
           },
           sessionHealth: async () => ({ healthy: true, status: "WORKING" }),
           capabilities: () => ({ freeform: true, media: true, audio: true }),
@@ -259,6 +267,49 @@ describe("(C01, -c01.39) passagem à equipe depois do preço com link", () => {
       expect(e.contato.force_human).toBe(false);
       expect(e.passagens).toEqual([]);
     }
+  });
+
+  it("chave ligada, preço numa bolha e link noutra, no mesmo turno: passa uma vez", async () => {
+    const c = await cenario({ enabled: true });
+    await c.turno("Quanto custa?", SO_PRECO, SO_LINK);
+    expect(c.enviados).toEqual([SO_PRECO, SO_LINK]);
+    const e = await c.estado();
+    expect(e.conversa).toEqual({ status: "pending", last_handoff_reason: "critical_stage" });
+    expect(e.passagens).toEqual([{ origem: "runtime_nativo", motivo_codigo: "critical_stage" }]);
+  });
+
+  it("chave ligada, link da consulta sem preço: não passa (achado da revisão)", async () => {
+    const c = await cenario({ enabled: true });
+    await c.turno("Me manda o link?", SO_LINK);
+    expect(c.enviados).toEqual([SO_LINK]);
+    const e = await c.estado();
+    expect(e.conversa.status).toBe("ai_handling");
+    expect(e.contato.force_human).toBe(false);
+    expect(e.passagens).toEqual([]);
+  });
+
+  it("chave ligada, preço com link que o canal só segurou (queued): não passa", async () => {
+    const c = await cenario({ enabled: true }, { queued: true });
+    await c.turno("Quanto custa?", PRECO);
+    expect(c.enviados).toEqual([PRECO]);
+    const e = await c.estado();
+    expect(e.conversa.status).toBe("ai_handling");
+    expect(e.contato.force_human).toBe(false);
+    expect(e.passagens).toEqual([]);
+  });
+
+  it("chave ligada, a conversa foi para a equipe no meio do turno: não passa de novo", async () => {
+    const c = await cenario(
+      { enabled: true },
+      {
+        aoEnviar: async ({ contact }) => {
+          await pool.query("update contacts set force_human = true where id = $1", [contact]);
+        },
+      },
+    );
+    await c.turno("Quanto custa?", PRECO);
+    expect(c.enviados).toEqual([PRECO]);
+    expect((await c.estado()).passagens).toEqual([]);
   });
 
   it("chave ligada, resposta sem o link da consulta: não passa", async () => {
