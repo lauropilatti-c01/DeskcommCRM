@@ -17,6 +17,8 @@ import { z } from "zod";
 import type { Queryable } from "@/lib/agent-engine/queue/queue";
 import { sqlNaoContatar } from "@/lib/contacts/nao-contatar";
 import { definicaoNaConexao } from "@/lib/channels/linha-do-espelho";
+import { canonico, conteudoDoModelo } from "@/lib/channels/meta/conteudo-modelo";
+export { conteudoDoModelo } from "@/lib/channels/meta/conteudo-modelo";
 import { renderTemplateBody, renderTemplatePreview } from "@/lib/channels/meta/render-template";
 import type { SituacaoFinanceira } from "@/lib/leads/fonte-financeira";
 
@@ -112,20 +114,6 @@ export function resolverPessoa(
   const achados = exatos.length > 0 ? exatos : comNome.filter((m) => (normalizar(m.nome) + " ").startsWith(a + " "));
   return achados.length === 1 ? { ok: true, pessoa: achados[0]! } : { ok: false, candidatos: comNome.map((m) => m.nome) };
 }
-
-/** JSON com as chaves em ordem: dois pedidos iguais dão o mesmo texto. */
-function canonico(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonico).join(",")}]`;
-  if (v && typeof v === "object")
-    return `{${Object.keys(v as object)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${canonico((v as Record<string, unknown>)[k])}`)
-      .join(",")}}`;
-  return JSON.stringify(v ?? null);
-}
-
-/** A prévia do modelo como texto estável, para guardar no pedido e comparar no disparo. */
-export const conteudoDoModelo = (previa: unknown): string => canonico(previa);
 
 /** O pedido inteiro (conversa, hora, assunto, quem pediu, para quem passa, modelo e texto), menos a identidade. */
 export function mesmoPedido(a: PedidoDaEquipe, b: PedidoDaEquipe): boolean {

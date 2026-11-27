@@ -1,7 +1,7 @@
 /**
  * (C01, c01.38) MENSAGEM COM HORA MARCADA, pela pessoa da equipe, dentro da conversa.
  *
- * O texto é o da vendedora, literal: nada de IA. Mora em `cron_jobs` (kind='at',
+ * A pessoa escolhe texto livre, modelo do canal ou versão publicada de uma sequência. O compromisso mora em `cron_jobs` (kind='at',
  * job_kind='followup_turn', `payload.source = 'c01_agendada'`), o mesmo lugar do retorno, então valem
  * as proteções que já leem retornos vivos (fluxo de silêncio e acompanhamentos não falam por cima,
  * opt-out e passagem cancelam). O id da linha é tirado da chave do formulário: clicar duas vezes
@@ -12,8 +12,8 @@
  * `enviarAgendadaDoJobC01` antes de qualquer IA. A conferência roda sob a trava do contato (a mesma do
  * cancelamento): agendamento vivo, mesma conversa, cliente não escreveu desde o agendamento (escreveu:
  * cancela), contato sem restrição, ninguém além da autora assumiu, autora ainda na equipe e vendo a
- * conversa, janela de 24 h aberta. Sai pelo envio humano (ator = a autora), que não devolve a conversa
- * à IA. O desfecho fica na linha: `enviado:<hora>`, `nao_enviado:<motivo>` ou cancelada com o motivo.
+ * conversa e regras da janela do canal. O envio identifica a autora. Modelos preservam a prévia e a
+ * conexão. A inscrição de uma sequência usa o id do agendamento e fica distinta do recibo de envio.
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -23,6 +23,14 @@ import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
 import { estadoDaJanela } from "@/lib/channels/janela";
 import { sqlNaoContatar } from "@/lib/contacts/nao-contatar";
 import type pg from "pg";
+import {
+  escolhaAgendada,
+  opcoesDaAgendada,
+  resolverEscolha,
+  type EscolhaAgendada,
+} from "./c01-agendada-escolha";
+import { canonico } from "@/lib/channels/meta/conteudo-modelo";
+import { parseServiceBoundary } from "@/lib/atendimento/fronteira";
 
 export const ORIGEM_AGENDADA = "c01_agendada";
 /** Brasil sem horário de verão desde 2019: a mesma conta de `c01-retorno.ts`. */
@@ -39,6 +47,9 @@ export const agendadaSchema = z
     id: z.string().uuid(),
     conversation_id: z.string().uuid(),
     texto: z.string().trim().min(1).max(4096),
+    escolha: escolhaAgendada.optional(),
+    destino: z.string().nullable().optional(),
+    somente_modelos: z.literal(true).optional(),
     criado_por_user_id: z.string().uuid(),
     criado_por_nome: z.string().max(120).nullable(),
     criado_em: z.string().datetime({ offset: true }),
@@ -114,6 +125,7 @@ export function fimDaJanela(
 // ---------------------------------------------------------------------------
 
 export type Situacao =
+  | "sequencia_iniciada"
   | "agendada"
   | "cliente_respondeu"
   | "cancelada"
@@ -140,6 +152,8 @@ export function situacaoDaAgendada(
   agora: Date,
 ): { situacao: Situacao; motivo: string | null } {
   if (l.cancelled_at) return { situacao: "cancelada", motivo: l.cancel_reason };
+  if (l.last_error?.startsWith("sequencia_iniciada:"))
+    return { situacao: "sequencia_iniciada", motivo: null };
   if (l.msg_status && ["sent", "delivered", "read"].includes(l.msg_status))
     return { situacao: "enviada", motivo: l.msg_status };
   if (l.msg_status === "failed") return { situacao: "nao_enviada", motivo: "envio_recusado" };
@@ -155,7 +169,7 @@ export function situacaoDaAgendada(
     return { situacao: "cliente_respondeu", motivo: "lead_respondeu" };
   if (l.enabled) return { situacao: "agendada", motivo: null };
   // Disparou e ainda não há desfecho: alguns minutos é a fila; depois disso, ninguém confirmou o envio.
-  if (l.msg_status || +agora - +new Date(l.next_run_at) < 15 * 60_000)
+  if (+agora - +new Date(l.next_run_at) < 15 * 60_000)
     return { situacao: "em_envio", motivo: null };
   return { situacao: "sem_confirmacao", motivo: null };
 }
@@ -179,6 +193,8 @@ export type ResultadoDoAgendamento =
       ok: false;
       codigo:
         | "conversa_indisponivel"
+        | "destino_mudou"
+        | "escolha_indisponivel"
         | "contato_restrito"
         | "nao_contatar"
         | "ja_existe"
@@ -193,6 +209,7 @@ export type ResultadoDoAgendamento =
 interface ConversaParaAgendar {
   id: string;
   contact_id: string;
+  destino?: string | null;
   status: string;
   last_inbound_at: Date | string | null;
   provider: string | null;
@@ -211,7 +228,7 @@ async function lerConversa(
   conversa: string,
 ): Promise<ConversaParaAgendar | null> {
   const { rows } = await db.query(
-    `/* c01:agendada:conversa */ select cv.id, cv.contact_id, cv.status, cv.last_inbound_at, cs.provider,
+    `/* c01:agendada:conversa */ select cv.id, cv.contact_id, c.phone_number as destino, cv.status, cv.last_inbound_at, cs.provider,
        c.is_blocked, c.is_anonymized, c.is_merged_into, coalesce(c.is_personal, false) as is_personal,
        ${sqlNaoContatar("c")} as nao_contatar,
        public.fn_service_boundary(cv.organization_id, cv.id) as boundary
@@ -237,7 +254,9 @@ export async function agendarMensagemC01(
     organizationId: string;
     conversationId: string;
     autor: { id: string; nome: string | null };
-    texto: string;
+    texto?: string;
+    escolha?: EscolhaAgendada;
+    destinoConfirmado?: string;
     para: Date | null;
     chave: string;
     substituirId?: string | null;
@@ -256,31 +275,58 @@ export async function agendarMensagemC01(
       if (cv.is_blocked || cv.is_anonymized || cv.is_merged_into || cv.is_personal)
         return { ok: false, codigo: "contato_restrito" } as const;
       if (cv.nao_contatar) return { ok: false, codigo: "nao_contatar" } as const;
+      if (input.escolha && (!cv.destino || input.destinoConfirmado !== cv.destino))
+        return { ok: false, codigo: "destino_mudou" } as const;
+      const selecionada =
+        input.escolha &&
+        resolverEscolha(
+          await opcoesDaAgendada(trava.db, input.organizationId, cv.id, input.autor.id),
+          input.escolha,
+        );
+      if (input.escolha && (!selecionada || !cv.destino))
+        return { ok: false, codigo: "escolha_indisponivel" } as const;
+      const somenteModelos =
+        selecionada?.tipo === "sequencia" && selecionada.sequencia.somente_modelos;
       const recusa = conferirHorario(
         input.para,
         input.agora,
-        fimDaJanela(cv.provider, iso(cv.last_inbound_at), input.agora),
+        input.escolha?.tipo === "modelo" || somenteModelos
+          ? undefined
+          : fimDaJanela(cv.provider, iso(cv.last_inbound_at), input.agora),
       );
       if (recusa) return { ok: false, codigo: recusa } as const;
       const id = idDoAgendamento(input.organizationId, cv.id, input.autor.id, input.chave);
       const { rows: vivos } = await trava.db.query(
         `/* c01:agendada:vivos */ select id, next_run_at, payload->>'source' as source,
-         payload->'c01_agendada'->>'conversation_id' as conversa
+         payload->'c01_agendada'->>'conversation_id' as conversa, payload->'c01_agendada'->'escolha' as escolha
        from cron_jobs where organization_id = $1 and contact_id = $2 and kind = 'at' and job_kind = 'followup_turn'
          and enabled and cancelled_at is null and not (payload ? 'followup_enrollment_id')
        order by next_run_at limit 5`,
         [input.organizationId, cv.contact_id],
       );
       const vivo = vivos[0] as
-        | { id: string; next_run_at: Date; source: string | null; conversa: string | null }
+        | {
+            id: string;
+            next_run_at: Date;
+            source: string | null;
+            conversa: string | null;
+            escolha?: EscolhaAgendada;
+          }
         | undefined;
-      if (vivo?.id === id)
+      if (vivo?.id === id) {
+        if (
+          (input.escolha || vivo.escolha) &&
+          (canonico(input.escolha) !== canonico(vivo.escolha) ||
+            +new Date(vivo.next_run_at) !== +input.para!)
+        )
+          return { ok: false, codigo: "chave_ja_usada" } as const;
         return {
           ok: true,
           id,
           para: new Date(vivo.next_run_at).toISOString(),
           ja_estava: true,
         } as const;
+      }
       const quando = vivo ? new Date(vivo.next_run_at).toISOString() : undefined;
       if (vivo && (vivo.source !== ORIGEM_AGENDADA || vivo.conversa !== cv.id))
         return { ok: false, codigo: "outro_retorno", quando } as const;
@@ -290,43 +336,67 @@ export async function agendarMensagemC01(
       const agendada: Agendada = agendadaSchema.parse({
         id,
         conversation_id: cv.id,
-        texto: input.texto,
+        texto: selecionada?.texto ?? input.texto,
+        ...(somenteModelos ? { somente_modelos: true } : {}),
+        ...(input.escolha ? { escolha: input.escolha, destino: cv.destino } : {}),
         criado_por_user_id: input.autor.id,
         criado_por_nome: input.autor.nome?.slice(0, 120) ?? null,
         criado_em: input.agora.toISOString(),
         ultima_do_lead: iso(cv.last_inbound_at),
       });
       await trava.conferir();
-      if (vivo)
-        await cancelarLinha(trava.db, input.organizationId, cv.contact_id, vivo.id, "reprogramada");
-      const { rows } = await trava.db.query(
-        `/* c01:agendada:inserir */ insert into cron_jobs
+      // A substituição é uma única transação. Um conflito de chave ou uma falha deixa o agendamento anterior intacto.
+      await trava.db.query("begin");
+      try {
+        if (
+          vivo &&
+          !(await cancelarLinha(
+            trava.db,
+            input.organizationId,
+            cv.contact_id,
+            vivo.id,
+            "reprogramada",
+          ))
+        ) {
+          await trava.db.query("rollback");
+          return { ok: false, codigo: "substituida_mudou" } as const;
+        }
+        const { rows } = await trava.db.query(
+          `/* c01:agendada:inserir */ insert into cron_jobs
          (id, organization_id, contact_id, kind, tz, job_kind, payload, next_run_at, max_attempts)
        values ($1, $2, $3, 'at', 'America/Sao_Paulo', 'followup_turn', $4, $5, 5)
        on conflict (id) do nothing returning id, next_run_at`,
-        [
+          [
+            id,
+            input.organizationId,
+            cv.contact_id,
+            {
+              source: ORIGEM_AGENDADA,
+              reason: "Mensagem agendada pela equipe",
+              promised_at: input.para!.toISOString(),
+              conversation_id: cv.id,
+              service_boundary: cv.boundary,
+              c01_agendada: agendada,
+            },
+            input.para,
+          ],
+        );
+        // A mesma chave já gravada (e cancelada ou disparada): não renasce.
+        if (!rows[0]) {
+          await trava.db.query("rollback");
+          return { ok: false, codigo: "chave_ja_usada" } as const;
+        }
+        await trava.db.query("commit");
+        return {
+          ok: true,
           id,
-          input.organizationId,
-          cv.contact_id,
-          {
-            source: ORIGEM_AGENDADA,
-            reason: "Mensagem agendada pela equipe",
-            promised_at: input.para!.toISOString(),
-            conversation_id: cv.id,
-            service_boundary: cv.boundary,
-            c01_agendada: agendada,
-          },
-          input.para,
-        ],
-      );
-      // A mesma chave já gravada (e cancelada ou disparada): não renasce.
-      if (!rows[0]) return { ok: false, codigo: "chave_ja_usada" } as const;
-      return {
-        ok: true,
-        id,
-        para: new Date(rows[0].next_run_at).toISOString(),
-        ja_estava: false,
-      } as const;
+          para: new Date(rows[0].next_run_at).toISOString(),
+          ja_estava: false,
+        } as const;
+      } catch (err) {
+        await trava.db.query("rollback");
+        throw err;
+      }
     },
   );
   return r.ocupado ? { ok: false, codigo: "ocupado" } : r.resultado;
@@ -414,6 +484,7 @@ export interface ItemDaLista {
   id: string;
   para: string;
   texto: string;
+  escolha?: EscolhaAgendada;
   criado_por_nome: string | null;
   situacao: Situacao;
   motivo: string | null;
@@ -461,6 +532,7 @@ export async function listarMensagensC01(
         id: l.id,
         para: new Date(l.next_run_at).toISOString(),
         texto: a.texto,
+        ...(a.escolha ? { escolha: a.escolha } : {}),
         criado_por_nome: a.criado_por_nome,
         ...s,
         enviada_em: iso(l.msg_sent_at),
@@ -479,6 +551,7 @@ export interface RetratoNoEnvio {
   last_error: string | null;
   agendada: unknown;
   conversa_id: string | null;
+  destino?: string | null;
   status: string | null;
   assigned_to_user_id: string | null;
   last_inbound_at: Date | string | null;
@@ -492,12 +565,14 @@ export interface RetratoNoEnvio {
   autor_papel: string | null;
   autor_ativo: boolean | null;
   modo: string | null;
+  recibo_sequencia?: "confirmado" | "indeterminado" | null;
   /** A mensagem com o mesmo id, se o envio já começou numa tentativa anterior. */
   msg_status: string | null;
 }
 
 export type DecisaoNoEnvio =
   | { tipo: "enviar"; agendada: Agendada }
+  | { tipo: "sequencia_iniciada" }
   | { tipo: "cancelar"; motivo: "lead_respondeu" }
   | { tipo: "nao_enviar"; motivo: string }
   /** Já cancelada ou já com desfecho: nada a fazer, nada a registrar. */
@@ -512,6 +587,7 @@ export function decidirNoEnvio(
   if (!r) return { tipo: "nada" };
   if (
     r.cancelled_at ||
+    r.last_error?.startsWith("sequencia_iniciada:") ||
     r.last_error?.startsWith("enviado:") ||
     r.last_error?.startsWith("nao_enviado:")
   )
@@ -521,8 +597,15 @@ export function decidirNoEnvio(
     return { tipo: "nao_enviar", motivo: "entrega_indeterminada" };
   const a = agendadaSchema.safeParse(r.agendada).data;
   if (!a || a.id !== jobAgendadaId) return { tipo: "nao_enviar", motivo: "pedido_invalido" };
+  if (a.escolha?.tipo === "sequencia" && r.recibo_sequencia) {
+    return r.recibo_sequencia === "confirmado"
+      ? { tipo: "sequencia_iniciada" }
+      : { tipo: "nao_enviar", motivo: "entrega_indeterminada" };
+  }
   if (!r.conversa_id || r.conversa_id !== a.conversation_id)
     return { tipo: "nao_enviar", motivo: "conversa_indisponivel" };
+  if (a.escolha && (!a.destino || a.destino !== r.destino))
+    return { tipo: "nao_enviar", motivo: "destino_mudou" };
   if (respondeuDepois(r.last_inbound_at, a.ultima_do_lead))
     return { tipo: "cancelar", motivo: "lead_respondeu" };
   if (!r.status || ENCERRADOS.includes(r.status))
@@ -543,7 +626,11 @@ export function decidirNoEnvio(
         modo === "all" ||
         (modo === "own_and_unassigned" && !r.assigned_to_user_id)));
   if (!r.autor_ativo || !ve) return { tipo: "nao_enviar", motivo: "sem_acesso" };
-  if (estadoDaJanela(r.provider, iso(r.last_inbound_at), agora).tipo === "fechada")
+  if (
+    a.escolha?.tipo !== "modelo" &&
+    !(a.escolha?.tipo === "sequencia" && a.somente_modelos) &&
+    estadoDaJanela(r.provider, iso(r.last_inbound_at), agora).tipo === "fechada"
+  )
     return { tipo: "nao_enviar", motivo: "janela_fechada" };
   return { tipo: "enviar", agendada: a };
 }
@@ -556,16 +643,24 @@ export async function lerRetratoNoEnvio(
 ): Promise<RetratoNoEnvio | null> {
   const { rows } = await db.query(
     `/* c01:agendada:no-envio */ select j.cancelled_at, j.last_error, j.payload->'c01_agendada' as agendada,
-       cv.id as conversa_id, cv.status, cv.assigned_to_user_id, cv.last_inbound_at, cs.provider,
+       cv.id as conversa_id, c.phone_number as destino, cv.status, cv.assigned_to_user_id, cv.last_inbound_at, cs.provider,
        c.is_blocked, c.is_anonymized, c.is_merged_into, coalesce(c.is_personal, false) as is_personal,
        ${sqlNaoContatar("c")} as nao_contatar,
        u.role as autor_papel, (u.user_id is not null) as autor_ativo, o.settings->>'visibility_mode' as modo,
-       m.status as msg_status
+       m.status as msg_status,
+       case when e.id is null then null
+         when fv.graph->'settings'->'c01_acompanhamento'->>'kind' is null or
+           cv.metadata->('c01_' || (fv.graph->'settings'->'c01_acompanhamento'->>'kind'))->>'enrollment_id'=e.id::text
+         then 'confirmado' else 'indeterminado' end as recibo_sequencia
      from cron_jobs j
      join organizations o on o.id = j.organization_id
      left join messages m on m.organization_id = j.organization_id and m.id = j.id
      left join conversations cv on cv.organization_id = j.organization_id and cv.contact_id = j.contact_id
        and cv.id::text = j.payload->'c01_agendada'->>'conversation_id'
+     left join followup_enrollments e on e.id=j.id and e.organization_id=j.organization_id and e.contact_id=j.contact_id
+       and e.conversation_id=cv.id and e.pointer_id::text=j.payload->'c01_agendada'->'escolha'->>'pointer_id'
+       and e.version_id::text=j.payload->'c01_agendada'->'escolha'->>'version_id'
+     left join followup_flow_versions fv on fv.id=e.version_id and fv.organization_id=e.organization_id
      left join contacts c on c.organization_id = cv.organization_id and c.id = cv.contact_id
      left join channel_sessions cs on cs.organization_id = cv.organization_id and cs.id = cv.channel_session_id
      left join lateral (select uo.user_id, uo.role from user_organizations uo
@@ -599,12 +694,15 @@ export type EnviarAgendada = (input: {
   autorId: string;
   id: string;
   texto: string;
+  escolha?: EscolhaAgendada;
+  conferirAntesDeEnviar?: () => Promise<void>;
 }) => Promise<{ status: string; sent_at: string | null }>;
 
 /** Erro de negócio do envio (o código vai ao registro, nunca o texto): o resto sobe e a fila tenta de novo. */
 export class RecusaDoEnvioAgendado extends Error {}
 
-export type DesfechoDoEnvio = "enviado" | "nao_enviado" | "cancelado" | "nada";
+export type DesfechoDoEnvio =
+  "sequencia_iniciada" | "enviado" | "nao_enviado" | "cancelado" | "nada";
 
 /**
  * O disparo, sob a trava do contato. Trava ocupada (cancelamento ou compra no mesmo instante) sobe como
@@ -616,6 +714,11 @@ export async function executarAgendadaC01(
   deps: {
     agora: () => Date;
     enviar: EnviarAgendada;
+    iniciarSequencia?: (
+      db: Queryable,
+      agendada: Agendada,
+      sequencia: NonNullable<ReturnType<typeof resolverEscolha>> & { tipo: "sequencia" },
+    ) => Promise<void>;
     /** Código de negócio do erro (vai ao registro e encerra) ou null (sobe e a fila tenta de novo). */
     recusa?: (err: unknown) => string | null;
     /** O atendimento mudou no meio: registra e sobe, para o worker descartar o turno. */
@@ -636,6 +739,10 @@ export async function executarAgendadaC01(
         deps.agora(),
       );
       if (decisao.tipo === "nada") return "nada";
+      if (decisao.tipo === "sequencia_iniciada") {
+        await registrar(trava.db, org, contact, id, `sequencia_iniciada:${id}`);
+        return "sequencia_iniciada";
+      }
       if (decisao.tipo === "cancelar") {
         await cancelarLinha(trava.db, org, contact, id, decisao.motivo);
         return "cancelado";
@@ -647,25 +754,62 @@ export async function executarAgendadaC01(
       await trava.conferir();
       let msg: { status: string; sent_at: string | null };
       try {
+        const a = decisao.agendada;
+        const verificarEscolha = async () => {
+          if (!a.escolha) return null;
+          const selecionada = resolverEscolha(
+            await opcoesDaAgendada(trava.db, org, a.conversation_id, a.criado_por_user_id),
+            a.escolha,
+          );
+          if (!selecionada || selecionada.texto !== a.texto)
+            throw new RecusaDoEnvioAgendado("escolha_indisponivel");
+          return selecionada;
+        };
+        const escolha = await verificarEscolha();
+        const conferirAntesDeEnviar = async () => {
+          await trava.conferir();
+          const atual = await lerRetratoNoEnvio(trava.db, org, contact, id);
+          // O emissor já reservou a própria mensagem como "sending" nesta tentativa.
+          const d = decidirNoEnvio(atual && { ...atual, msg_status: null }, id, deps.agora());
+          if (d.tipo !== "enviar")
+            throw new RecusaDoEnvioAgendado("motivo" in d ? d.motivo : "pedido_encerrado");
+          await verificarEscolha();
+        };
+        if (escolha?.tipo === "sequencia") {
+          if (!deps.iniciarSequencia) throw new Error("iniciador_de_sequencia_ausente");
+          await conferirAntesDeEnviar();
+          await deps.iniciarSequencia(trava.db, a, escolha);
+          await registrar(trava.db, org, contact, id, `sequencia_iniciada:${id}`);
+          return "sequencia_iniciada";
+        }
         msg = await deps.enviar({
           organizationId: org,
           conversationId: decisao.agendada.conversation_id,
           autorId: decisao.agendada.criado_por_user_id,
           id,
           texto: decisao.agendada.texto,
+          ...(a.escolha ? { escolha: a.escolha, conferirAntesDeEnviar } : {}),
         });
       } catch (err) {
         if (deps.atendimentoMudou?.(err)) {
           await registrar(trava.db, org, contact, id, "nao_enviado:atendimento_mudou");
           throw err;
         }
-        const codigo = deps.recusa?.(err) ?? null;
+        const codigo =
+          err instanceof RecusaDoEnvioAgendado ? err.message : (deps.recusa?.(err) ?? null);
         if (codigo === null) throw err;
         await registrar(trava.db, org, contact, id, `nao_enviado:${codigo}`);
         return "nao_enviado";
       }
       if (msg.status === "failed") {
         await registrar(trava.db, org, contact, id, "nao_enviado:envio_recusado");
+        return "nao_enviado";
+      }
+      if (
+        decisao.agendada.escolha?.tipo === "modelo" &&
+        !["sent", "delivered", "read"].includes(msg.status)
+      ) {
+        await registrar(trava.db, org, contact, id, "nao_enviado:entrega_indeterminada");
         return "nao_enviado";
       }
       // `queued`: entregue ao canal; a tela lê o status real na própria mensagem (mesmo id).
@@ -704,7 +848,66 @@ export async function enviarAgendadaDoJobC01(
     agora: clock ?? (() => new Date()),
     atendimentoMudou: (err) => err instanceof StaleServiceBoundaryError,
     recusa: (err) => (err instanceof ApiError && err.status < 500 ? err.code : null),
-    enviar: async ({ organizationId, conversationId, autorId, id, texto }) => {
+    iniciarSequencia: async (db, a, { sequencia }) => {
+      const admin = createAdminClient();
+      const org = job.organization_id;
+      const boundary = parseServiceBoundary(job.payload.service_boundary);
+      if (
+        !boundary ||
+        boundary.conversation_id !== a.conversation_id ||
+        boundary.organization_id !== org ||
+        boundary.contact_id !== job.contact_id
+      )
+        throw new RecusaDoEnvioAgendado("atendimento_mudou");
+      if (sequencia.tipo) {
+        const { ligarC01CP } = await import("./c01-controle-pagamento-runtime");
+        const r = await ligarC01CP(
+          { db, admin },
+          {
+            organizationId: org,
+            conversationId: a.conversation_id,
+            userId: a.criado_por_user_id,
+            tipo: sequencia.tipo,
+            requestId: a.id,
+            now: clock?.() ?? new Date(),
+            scheduled: {
+              pointerId: sequencia.pointer_id,
+              versionId: sequencia.version_id,
+              enrollmentId: a.id,
+              boundary,
+            },
+          },
+        );
+        if (!r.ok) {
+          if (r.status >= 500) throw new Error(r.code);
+          throw new RecusaDoEnvioAgendado(r.code);
+        }
+        return;
+      }
+      const { enrollFollowupFlow } = await import("./enroll");
+      const r = await enrollFollowupFlow(admin, {
+        organizationId: org,
+        contactId: job.contact_id,
+        pointerId: sequencia.pointer_id,
+        actorUserId: a.criado_por_user_id,
+        requestId: a.id,
+        resolveServiceBoundary: async () => boundary,
+        scheduled: { versionId: sequencia.version_id, enrollmentId: a.id },
+      });
+      if (!r.ok) {
+        if (r.status >= 500) throw new Error(r.code);
+        throw new RecusaDoEnvioAgendado(r.code);
+      }
+    },
+    enviar: async ({
+      organizationId,
+      conversationId,
+      autorId,
+      id,
+      texto,
+      escolha,
+      conferirAntesDeEnviar,
+    }) => {
       const chave = `c01_agendada:${id}`;
       const m = await sendMessageHandler(
         createAdminClient(),
@@ -713,10 +916,20 @@ export async function enviarAgendadaDoJobC01(
           actor: { type: "user", id: autorId },
           internalMessageId: id,
           requestId: chave,
+          c01EnvioAutomatico: true,
+          serviceBoundary: parseServiceBoundary(job.payload.service_boundary),
+          ...(escolha ? { immediateOnly: true, beforeExternalSend: conferirAntesDeEnviar } : {}),
         },
         {
           conversation_id: conversationId,
-          type: "text",
+          ...(escolha?.tipo === "modelo"
+            ? {
+                type: "template" as const,
+                template_name: escolha.nome,
+                template_language: escolha.idioma,
+                template_values: escolha.valores,
+              }
+            : { type: "text" as const }),
           body: texto,
           metadata: {
             source: "c01_mensagem_agendada",

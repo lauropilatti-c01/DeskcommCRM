@@ -25,6 +25,8 @@ export type EnrollFollowupInput = {
   pointerId: string;
   contactId: string;
   agentId?: string;
+  /** Confirmados ao agendar. Uma repetição disputa a mesma chave no banco. */
+  scheduled?: { versionId: string; enrollmentId: string };
   /** (C01, c01.38) Só `ligarC01CP`/`rearmarControleC01` passam: libera a inscrição manual DESTE tipo de fluxo C01. */
   c01Manual?: "controle" | "pagamento";
   actorUserId: string | null;
@@ -73,6 +75,10 @@ export async function enrollFollowupFlow(
       message: "Fluxo não está ativo (precisa estar publicado).",
       status: 422,
     };
+  }
+
+  if (input.scheduled && pointer.active_version_id !== input.scheduled.versionId) {
+    return { ok: false, code: "versao_mudou", message: "A versão publicada mudou depois da confirmação.", status: 409 };
   }
 
   const { data: contact, error: contactErr } = await supabase
@@ -133,6 +139,7 @@ export async function enrollFollowupFlow(
   const { data: created, error: insErr } = await supabase
     .from("followup_enrollments")
     .insert({
+      ...(input.scheduled ? {id: input.scheduled.enrollmentId} : {}),
       organization_id: organizationId,
       pointer_id: pointerId,
       version_id: pointer.active_version_id,

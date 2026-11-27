@@ -84,7 +84,7 @@ interface Slot {
 }
 
 /** Rótulo do campo: diz ONDE o valor entra e O QUE ele é. */
-function rotuloDoSlot(slot: Slot, t: (s: string) => string): string {
+export function rotuloDoSlot(slot: Slot, t: (s: string) => string): string {
   const oQue =
     slot.expects === "image"
       ? t("link da imagem")
@@ -261,7 +261,7 @@ function Botoes({ bloco, prefixo }: { bloco: BlocoDaPrevia; prefixo: string }) {
  * `before_send` avalia. Prévia e mensagem enviada, portanto, não têm como
  * divergir: não há duas rotinas de substituição para driftar.
  */
-function Previa({ previa }: { previa: PreviaDaMensagem }) {
+export function PreviaDoModelo({ previa }: { previa: PreviaDaMensagem }) {
   const t = useT();
   return (
     <div
@@ -487,7 +487,7 @@ export function JanelaFechadaAviso({
           mensagem vai ficar para o cliente, e os `{{n}}` destacados dizem o que
           ainda falta preencher — a pergunta que antes só se respondia depois do
           envio, na bolha da conversa (#2446). */}
-      {previa && <Previa previa={previa} />}
+      {previa && <PreviaDoModelo previa={previa} />}
 
       {slots.length > 0 && (
         <div className="mt-2 flex flex-col gap-2">

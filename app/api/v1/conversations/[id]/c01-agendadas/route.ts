@@ -1,3 +1,4 @@
+import { escolhaAgendada, opcoesDaAgendada } from "@/lib/followup/c01-agendada-escolha";
 import { requireSupportWrite } from "@/lib/impersonate/support";
 /**
  * (C01, c01.38) Mensagem com hora marcada, no painel Acompanhamento da conversa.
@@ -30,13 +31,17 @@ interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
-const corpoSchema = z.object({
-  texto: z.string().trim().min(1).max(4096),
-  data: z.string(),
-  hora: z.string(),
-  chave: z.string().uuid(),
-  substituir_id: z.string().uuid().nullish(),
-});
+const corpoSchema = z
+  .object({
+    texto: z.string().trim().min(1).max(4096).optional(),
+    escolha: escolhaAgendada.optional(),
+    destino_confirmado: z.string().min(1).max(80).optional(),
+    data: z.string(),
+    hora: z.string(),
+    chave: z.string().uuid(),
+    substituir_id: z.string().uuid().nullish(),
+  })
+  .refine((v) => !!v.escolha || !!v.texto);
 
 type Recusa = Extract<ResultadoDoAgendamento, { ok: false }>["codigo"];
 /** Só os 422 são do formulário; o resto é 409 (o estado mudou ou outro retorno ocupa o contato). */
@@ -47,6 +52,9 @@ const DO_FORMULARIO: Recusa[] = [
   "depois_da_janela",
 ];
 const RECUSAS: Record<Recusa, string> = {
+  destino_mudou: "O telefone de destino mudou. Atualize a conversa e confira antes de agendar.",
+  escolha_indisponivel:
+    "O modelo ou a sequência mudou ou está indisponível. Confira a prévia de novo.",
   conversa_indisponivel: "Esta conversa não está aberta. Nada foi agendado.",
   contato_restrito: "Este contato não pode receber mensagens. Nada foi agendado.",
   nao_contatar: "Este contato está marcado como não chamar. Nada foi agendado.",
@@ -104,6 +112,10 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<R
   const { id } = await params;
   const a = await autorizar(id);
   if (!a.ok) return a.resposta;
+  if (new URL(_req.url).searchParams.get("opcoes") === "1")
+    return ok(await opcoesDaAgendada(getRequestPool(), a.orgId, id, a.user.id), {
+      requestId: a.requestId,
+    });
   const lista = await listarMensagensC01(getRequestPool(), {
     organizationId: a.orgId,
     conversationId: id,
@@ -134,6 +146,8 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
       conversationId: id,
       autor: { id: a.user.id, nome: a.user.full_name },
       texto: corpo.texto,
+      escolha: corpo.escolha,
+      destinoConfirmado: corpo.destino_confirmado,
       para: instanteDeBrasilia(corpo.data, corpo.hora),
       chave: corpo.chave,
       substituirId: corpo.substituir_id ?? null,

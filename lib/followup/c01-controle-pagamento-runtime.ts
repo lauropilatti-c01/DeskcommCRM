@@ -12,6 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import type { Queryable } from "@/lib/agent-engine/queue/queue";
+import type { ServiceBoundary } from "@/lib/atendimento/fronteira";
 import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
 import { sqlNaoContatar } from "@/lib/contacts/nao-contatar";
 import { logger } from "@/lib/logger";
@@ -26,7 +27,8 @@ import {
   donaLiberaC01CP,
   equipeDeveResposta,
   lerMarcaC01CP,
-  PARAMETROS_C01_CP,
+  conferirFluxoC01CP,
+  type FluxoC01CP,
   posicaoDoToqueC01CP,
   restricaoDoContatoC01CP,
   type CompraC01CP,
@@ -35,6 +37,7 @@ import {
   type MarcaC01CP,
   type TipoC01CP,
 } from "./c01-controle-pagamento";
+export { conferirFluxoC01CP, formaDoFluxoC01CP, type FluxoC01CP } from "./c01-controle-pagamento";
 import { enrollFollowupFlow } from "./enroll";
 import { leitorDeCompraDaEquipe, type LeitorDeCompra } from "./retorno-da-equipe";
 
@@ -175,8 +178,6 @@ export async function donaNoComandoC01(
   return !!row && donaLiberaC01CP(row, alvo.enrollmentId);
 }
 
-export type FluxoC01CP = { ok: true; pointerId: string; nome: string } | { ok: false; motivo: string };
-
 /** O fluxo publicado que declara este tipo. Sem fluxo válido, a tela mostra o motivo e não liga. */
 export async function localizarFluxoC01CP(db: Queryable, organizationId: string, tipo: TipoC01CP): Promise<FluxoC01CP> {
   const rows = (
@@ -190,55 +191,6 @@ export async function localizarFluxoC01CP(db: Queryable, organizationId: string,
     )
   ).rows as Array<{ id: string; name: string; trigger_config: unknown; graph: unknown }>;
   return conferirFluxoC01CP(tipo, rows);
-}
-
-const TEXTOS_DO_FLUXO = {
-    controle: {
-      nenhum: "Nenhum fluxo de Controle publicado. A configuração vem antes de ligar.",
-      varios: "Há mais de um fluxo de Controle publicado. Deixe só um.",
-      aprovacao: "O fluxo de Controle está publicado sem a data de ativação aprovada.",
-      gatilho: "O fluxo de Controle precisa começar pelo gatilho manual e parar quando o cliente responde.",
-      passos: "O fluxo de Controle só pode ter mensagens de texto fixo ou modelo aprovado.",
-      quantidade: "O fluxo de Controle precisa ter exatamente 2 mensagens.",
-    },
-    pagamento: {
-      nenhum: "Nenhum fluxo de Pagamento publicado. A configuração vem antes de ligar.",
-      varios: "Há mais de um fluxo de Pagamento publicado. Deixe só um.",
-      aprovacao: "O fluxo de Pagamento está publicado sem a data de ativação aprovada.",
-      gatilho: "O fluxo de Pagamento precisa começar pelo gatilho manual e parar quando o cliente responde.",
-      passos: "O fluxo de Pagamento só pode ter mensagens de texto fixo ou modelo aprovado.",
-      quantidade: "O fluxo de Pagamento precisa ter de 1 a 4 mensagens.",
-    },
-} as const;
-
-/** A forma que o motor sabe cumprir: gatilho manual que para na resposta, só texto fixo ou modelo, um nó por toque. */
-export function formaDoFluxoC01CP(tipo: TipoC01CP, triggerConfig: unknown, nodesRaw: unknown): string | null {
-  const textos = TEXTOS_DO_FLUXO[tipo];
-  const t = (triggerConfig ?? {}) as { kind?: unknown; cancel_on_reply?: unknown };
-  if (t.kind !== "manual" || t.cancel_on_reply !== true) return textos.gatilho;
-  const nodes = (Array.isArray(nodesRaw) ? nodesRaw : []) as Array<{ type?: string; config?: { mode?: string } }>;
-  if (nodes.some((n) => !["trigger", "action", "end"].includes(String(n.type))) ||
-      nodes.some((n) => n.type === "action" && n.config?.mode !== "text" && n.config?.mode !== "template"))
-    return textos.passos;
-  const acoes = nodes.filter((n) => n.type === "action").length;
-  // Pagamento aceita menos mensagens que esperas (c01.39): o fluxo de 2 segue valendo até ganhar as novas.
-  const cabe = tipo === "controle" ? acoes === PARAMETROS_C01_CP.controle.toques : acoes >= 1 && acoes <= PARAMETROS_C01_CP.pagamento.esperasMin.length;
-  if (!cabe) return textos.quantidade;
-  return null;
-}
-
-export function conferirFluxoC01CP(
-  tipo: TipoC01CP,
-  rows: Array<{ id: string; name: string; trigger_config: unknown; graph: unknown }>,
-): FluxoC01CP {
-  const textos = TEXTOS_DO_FLUXO[tipo];
-  if (rows.length === 0) return { ok: false, motivo: textos.nenhum };
-  if (rows.length > 1) return { ok: false, motivo: textos.varios };
-  const { id, name, trigger_config, graph } = rows[0]!;
-  const g = (graph ?? {}) as { settings?: { c01_acompanhamento?: { activated_at?: unknown } }; nodes?: unknown };
-  if (!g.settings?.c01_acompanhamento?.activated_at) return { ok: false, motivo: textos.aprovacao };
-  const forma = formaDoFluxoC01CP(tipo, trigger_config, g.nodes);
-  return forma ? { ok: false, motivo: forma } : { ok: true, pointerId: id, nome: name };
 }
 
 type ConversaC01CP = {
@@ -323,7 +275,7 @@ async function cancelarInscricao(db: Queryable, organizationId: string, enrollme
 
 async function inscrever(
   deps: { db: Queryable; admin: SupabaseClient },
-  input: { organizationId: string; conversationId: string; conv: ConversaC01CP; pointerId: string; tipo: TipoC01CP; userId: string; requestId: string },
+  input: { organizationId: string; conversationId: string; conv: ConversaC01CP; pointerId: string; tipo: TipoC01CP; userId: string; requestId: string; scheduled?: {versionId: string; enrollmentId: string; boundary: ServiceBoundary} },
 ) {
   try {
     const r = await enrollFollowupFlow(deps.admin, {
@@ -333,9 +285,10 @@ async function inscrever(
       actorUserId: input.userId,
       requestId: input.requestId,
       c01Manual: input.tipo,
+      scheduled: input.scheduled,
       // O ciclo nasce NESTA conversa: se o atendimento atual do contato é outro, não inscreve.
       resolveServiceBoundary: async () => {
-        const b = await beginServiceAtOrigin(deps.admin, input.organizationId, input.conv.contact_id, input.conv.channel_session_id ?? undefined);
+        const b = input.scheduled?.boundary ?? await beginServiceAtOrigin(deps.admin, input.organizationId, input.conv.contact_id, input.conv.channel_session_id ?? undefined);
         if (b.conversation_id !== input.conversationId) throw new Error("c01_cp_conversa_nao_e_a_atual");
         return b;
       },
@@ -384,24 +337,31 @@ function impedimento(conv: ConversaC01CP, tipo: TipoC01CP, userId: string, fluxo
 
 export async function ligarC01CP(
   deps: { db: Queryable; admin: SupabaseClient },
-  input: { organizationId: string; conversationId: string; userId: string; tipo: TipoC01CP; requestId: string; now: Date },
+  input: { organizationId: string; conversationId: string; userId: string; tipo: TipoC01CP; requestId: string; now: Date; scheduled?: {pointerId: string; versionId: string; enrollmentId: string; boundary: ServiceBoundary} },
 ): Promise<ResultadoC01CP> {
   const { db } = deps;
   const { organizationId, conversationId, userId, tipo, now } = input;
   const conv = await lerConversa(db, organizationId, conversationId);
   if (!conv) return recusa(404, "not_found", "Conversa não encontrada.");
-  if (ligado(conv, tipo)) return { ok: true, situacao: "ja_estava" };
+  if (ligado(conv, tipo)) {
+    if (input.scheduled && conv[tipo]?.enrollment_id !== input.scheduled.enrollmentId)
+      return recusa(409, "c01_ja_ligado", "Este acompanhamento já está ligado.");
+    return { ok: true, situacao: "ja_estava" };
+  }
   const fluxo = await localizarFluxoC01CP(db, organizationId, tipo);
   const barrado = impedimento(conv, tipo, userId, fluxo);
   if (barrado) return barrado;
   if (!fluxo.ok) return recusa(422, "c01_fluxo_indisponivel", fluxo.motivo);
+  if (input.scheduled && fluxo.pointerId !== input.scheduled.pointerId)
+    return recusa(409, "versao_mudou", "A sequência escolhida mudou.");
   const base = { ligado_por_user_id: userId, ligado_em: now.toISOString(), pointer_id: fluxo.pointerId };
   // Controle ligado com o cliente esperando resposta: arma na próxima resposta da vendedora.
   if (tipo === "controle" && equipeDeveResposta(conv.last_inbound_at, conv.ultima_da_equipe)) {
+    if (input.scheduled) return recusa(409, "c01_equipe_deve_resposta", "O cliente ainda espera uma resposta da equipe.");
     const gravou = await gravarMarca(db, organizationId, conversationId, tipo, { ...base, enrollment_id: null, ciclo_em: null }, conv.controle?.ligado_em ?? null);
     return gravou ? { ok: true, situacao: "aguarda_resposta" } : recusa(409, "c01_nao_e_a_dona", "Assuma a conversa para ligar.");
   }
-  const r = await inscrever(deps, { organizationId, conversationId, conv, pointerId: fluxo.pointerId, tipo, userId, requestId: input.requestId });
+  const r = await inscrever(deps, { organizationId, conversationId, conv, pointerId: fluxo.pointerId, tipo, userId, requestId: input.requestId, scheduled: input.scheduled });
   if (!r.ok) return recusa(r.status, r.code, r.message);
   const id = String(r.enrollment.id);
   const gravou = await gravarMarca(db, organizationId, conversationId, tipo, { ...base, enrollment_id: id, ciclo_em: now.toISOString() }, conv[tipo]?.ligado_em ?? null);

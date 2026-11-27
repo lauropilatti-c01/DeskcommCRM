@@ -303,3 +303,54 @@ export function equipeDeveResposta(ultimaDoCliente: string | null, ultimaDaEquip
   const cliente = ms(ultimaDoCliente);
   return Number.isFinite(cliente) && !(ms(ultimaDaEquipe) >= cliente);
 }
+
+export type FluxoC01CP = { ok: true; pointerId: string; nome: string } | { ok: false; motivo: string };
+
+const TEXTOS_DO_FLUXO = {
+    controle: {
+      nenhum: "Nenhum fluxo de Controle publicado. A configuração vem antes de ligar.",
+      varios: "Há mais de um fluxo de Controle publicado. Deixe só um.",
+      aprovacao: "O fluxo de Controle está publicado sem a data de ativação aprovada.",
+      gatilho: "O fluxo de Controle precisa começar pelo gatilho manual e parar quando o cliente responde.",
+      passos: "O fluxo de Controle só pode ter mensagens de texto fixo ou modelo aprovado.",
+      quantidade: "O fluxo de Controle precisa ter exatamente 2 mensagens.",
+    },
+    pagamento: {
+      nenhum: "Nenhum fluxo de Pagamento publicado. A configuração vem antes de ligar.",
+      varios: "Há mais de um fluxo de Pagamento publicado. Deixe só um.",
+      aprovacao: "O fluxo de Pagamento está publicado sem a data de ativação aprovada.",
+      gatilho: "O fluxo de Pagamento precisa começar pelo gatilho manual e parar quando o cliente responde.",
+      passos: "O fluxo de Pagamento só pode ter mensagens de texto fixo ou modelo aprovado.",
+      quantidade: "O fluxo de Pagamento precisa ter de 1 a 4 mensagens.",
+    },
+} as const;
+
+/** A forma que o motor sabe cumprir: gatilho manual que para na resposta, só texto fixo ou modelo, um nó por toque. */
+export function formaDoFluxoC01CP(tipo: TipoC01CP, triggerConfig: unknown, nodesRaw: unknown): string | null {
+  const textos = TEXTOS_DO_FLUXO[tipo];
+  const t = (triggerConfig ?? {}) as { kind?: unknown; cancel_on_reply?: unknown };
+  if (t.kind !== "manual" || t.cancel_on_reply !== true) return textos.gatilho;
+  const nodes = (Array.isArray(nodesRaw) ? nodesRaw : []) as Array<{ type?: string; config?: { mode?: string } }>;
+  if (nodes.some((n) => !["trigger", "action", "end"].includes(String(n.type))) ||
+      nodes.some((n) => n.type === "action" && n.config?.mode !== "text" && n.config?.mode !== "template"))
+    return textos.passos;
+  const acoes = nodes.filter((n) => n.type === "action").length;
+  // Pagamento aceita menos mensagens que esperas (c01.39): o fluxo de 2 segue valendo até ganhar as novas.
+  const cabe = tipo === "controle" ? acoes === PARAMETROS_C01_CP.controle.toques : acoes >= 1 && acoes <= PARAMETROS_C01_CP.pagamento.esperasMin.length;
+  if (!cabe) return textos.quantidade;
+  return null;
+}
+
+export function conferirFluxoC01CP(
+  tipo: TipoC01CP,
+  rows: Array<{ id: string; name: string; trigger_config: unknown; graph: unknown }>,
+): FluxoC01CP {
+  const textos = TEXTOS_DO_FLUXO[tipo];
+  if (rows.length === 0) return { ok: false, motivo: textos.nenhum };
+  if (rows.length > 1) return { ok: false, motivo: textos.varios };
+  const { id, name, trigger_config, graph } = rows[0]!;
+  const g = (graph ?? {}) as { settings?: { c01_acompanhamento?: { activated_at?: unknown } }; nodes?: unknown };
+  if (!g.settings?.c01_acompanhamento?.activated_at) return { ok: false, motivo: textos.aprovacao };
+  const forma = formaDoFluxoC01CP(tipo, trigger_config, g.nodes);
+  return forma ? { ok: false, motivo: forma } : { ok: true, pointerId: id, nome: name };
+}

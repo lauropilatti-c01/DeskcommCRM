@@ -28,6 +28,11 @@ import {
   type EnviarAgendada,
 } from "./c01-mensagem-agendada";
 
+import {CHANNEL_PROVIDER_META} from "@/lib/channels/capabilities";
+import { conteudoDoModelo } from "@/lib/channels/meta/conteudo-modelo";
+import { renderTemplatePreview } from "@/lib/channels/meta/render-template";
+import type { EscolhaAgendada } from "./c01-agendada-escolha";
+
 const ORG = "00000000-0000-4000-8000-000000000001";
 const AUTORA = "00000000-0000-4000-8000-0000000000a1";
 const OUTRA = "00000000-0000-4000-8000-0000000000b2";
@@ -56,6 +61,7 @@ interface Conversa {
   assigned_to_user_id: string | null;
   last_inbound_at: Date | null;
   provider: string | null;
+  destino?: string;
 }
 
 /** Banco falso: cada consulta do módulo traz uma marca, e a marca diz o que responder. */
@@ -69,15 +75,23 @@ function bancoFalso() {
   const naoContatar = new Set<string>();
   const sqls = new Map<string, string>();
   const nossa = (c: Cron) => c.payload.source === "c01_agendada";
+  const modelos: Array<Record<string, unknown>> = [];
+  const sequencias: Array<Record<string, unknown>> = [];
+  let anterior: typeof crons | undefined;
   const query = async (sql: string, p: any[] = []) => {
+    if (sql === "begin") { anterior = structuredClone(crons); return {rows:[]}; }
+    if (sql === "commit") { anterior = undefined; return {rows:[]}; }
+    if (sql === "rollback") { if (anterior) { crons.clear(); for (const [k,v] of anterior) crons.set(k,v); } anterior=undefined; return {rows:[]}; }
     const marca = /c01:agendada:([a-z-]+)/.exec(sql)?.[1];
     if (marca) sqls.set(marca, sql);
     switch (marca) {
+      case "modelos": return {rows:modelos};
+      case "sequencias": return {rows:sequencias};
       case "conversa": {
         const c = conversas.get(p[1]);
         if (!c) return { rows: [] };
         return {
-          rows: [{ ...c, is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false, nao_contatar: naoContatar.has(c.contact_id), boundary: { conversation_id: c.id, service_revision: 1 } }],
+          rows: [{ destino:"teste", ...c, is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false, nao_contatar: naoContatar.has(c.contact_id), boundary: { conversation_id: c.id, service_revision: 1 } }],
         };
       }
       case "vivos":
@@ -85,7 +99,7 @@ function bancoFalso() {
           rows: [...crons.values()]
             .filter((c) => c.contact_id === p[1] && c.enabled && !c.cancelled_at && !("followup_enrollment_id" in c.payload))
             .sort((a, b) => +a.next_run_at - +b.next_run_at)
-            .map((c) => ({ id: c.id, next_run_at: c.next_run_at, source: c.payload.source ?? null, conversa: c.payload.c01_agendada?.conversation_id ?? null })),
+            .map((c) => ({ id: c.id, next_run_at: c.next_run_at, source: c.payload.source ?? null, conversa: c.payload.c01_agendada?.conversation_id ?? null, escolha:c.payload.c01_agendada?.escolha })),
         };
       case "inserir": {
         if (crons.has(p[0])) return { rows: [] };
@@ -122,7 +136,7 @@ function bancoFalso() {
           rows: [{
             cancelled_at: c.cancelled_at, last_error: c.last_error, agendada: a,
             conversa_id: cv && cv.contact_id === c.contact_id ? cv.id : null,
-            status: cv?.status ?? null, assigned_to_user_id: cv?.assigned_to_user_id ?? null,
+            destino:cv?.destino ?? "teste",status: cv?.status ?? null, assigned_to_user_id: cv?.assigned_to_user_id ?? null,
             last_inbound_at: cv?.last_inbound_at ?? null, provider: cv?.provider ?? null,
             is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false,
             nao_contatar: naoContatar.has(c.contact_id),
@@ -157,6 +171,7 @@ function bancoFalso() {
     crons,
     conversas,
     membros,
+    modelos,sequencias,
     mensagens,
     naoContatar,
     sqls,
@@ -178,8 +193,8 @@ beforeEach(() => {
   enviadas = [];
   db = bancoFalso();
   // 24/11, cliente escreveu 16h50 de Brasília (19h50 UTC), canal oficial com janela de 24 h.
-  db.conversas.set(CONV_A, { id: CONV_A, contact_id: CONTATO_A, status: "open", assigned_to_user_id: null, last_inbound_at: at("2026-11-24T19:50:00Z"), provider: "meta_cloud" });
-  db.conversas.set(CONV_B, { id: CONV_B, contact_id: CONTATO_B, status: "open", assigned_to_user_id: null, last_inbound_at: at("2026-11-24T19:50:00Z"), provider: "meta_cloud" });
+  db.conversas.set(CONV_A, { id: CONV_A, contact_id: CONTATO_A, status: "open", assigned_to_user_id: null, last_inbound_at: at("2026-11-24T19:50:00Z"), provider: CHANNEL_PROVIDER_META });
+  db.conversas.set(CONV_B, { id: CONV_B, contact_id: CONTATO_B, status: "open", assigned_to_user_id: null, last_inbound_at: at("2026-11-24T19:50:00Z"), provider: CHANNEL_PROVIDER_META });
 });
 
 const AGORA = at("2026-11-24T20:00:00Z"); // 17h00 de Brasília
@@ -189,6 +204,7 @@ function agendar(extra: Partial<Parameters<typeof agendarMensagemC01>[1]> = {}) 
     conversationId: CONV_A,
     autor: { id: AUTORA, nome: "Vendedora" },
     texto: "Oi, passando para confirmar a sua inscrição.",
+    destinoConfirmado:"teste",
     para: instanteDeBrasilia("2026-11-24", "17:10"),
     chave: "11111111-1111-4111-8111-111111111111",
     agora: AGORA,
@@ -447,5 +463,96 @@ describe("revisão c01.38", () => {
     expect(chaves.at(-1)).toBe(`callback:${ORG}:${CONTATO_A}`);
     // A vaga do contato fica livre para outro agendamento.
     expect(await agendar({ chave: "99999999-9999-4999-8999-999999999999" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("Modelo e sequência na mesma hora marcada", () => {
+  const segunda = at("2026-11-26T15:00:00Z");
+  const nome = "mensagem_de_teste";
+  const meta = {name:nome,language:"pt_BR",parameterFormat:"POSITIONAL"};
+  function usarModelo(): Extract<EscolhaAgendada,{tipo:"modelo"}> {
+    const components = [{type:"BODY" as const,text:"Olá, {{1}}!"}];
+    const valores = {"1":"Pessoa"};
+    const m = {nome,idioma:"pt_BR",contrato:"v1",channel_session_id:CONTATO_B, components,parameter_format:"POSITIONAL"};
+    db.modelos.push(m);
+    return {tipo:"modelo",nome,idioma:m.idioma,contrato:m.contrato,channel_session_id:m.channel_session_id,valores,
+      conteudo: conteudoDoModelo(renderTemplatePreview(components,valores,meta))};
+  }
+  function usarSequencia(): Extract<EscolhaAgendada,{tipo:"sequencia"}> {
+    db.sequencias.push({id:CONTATO_A,active_version_id:CONTATO_B,name:nome,papel:"manager",tipo:null});
+    return {tipo:"sequencia",pointer_id:CONTATO_A,version_id:CONTATO_B,nome};
+  }
+  it("recusa o telefone que mudou entre a prévia e a confirmação", async()=>{
+    const escolha=usarModelo(); db.conversas.get(CONV_A)!.destino="mudou";
+    expect(await agendar({escolha})).toMatchObject({ok:false,codigo:"destino_mudou"});
+    expect(db.crons.size).toBe(0);
+  });
+  it("só modelo aprovado com as variáveis da prévia agenda e executa fora da janela", async()=>{
+    const escolha=usarModelo();
+    expect(await agendar({escolha:{...escolha, valores:{}},para:segunda})).toMatchObject({codigo:"escolha_indisponivel"});
+    expect(await agendar({escolha:{...escolha,conteudo:"outra prévia"},para:segunda})).toMatchObject({codigo:"escolha_indisponivel"});
+    const r=await agendar({escolha,para:segunda}); expect(r.ok).toBe(true); if (!r.ok) throw Error(r.codigo);
+    expect(await agendar({escolha,para:segunda})).toMatchObject({ok:true,ja_estava:true,id:r.id});
+    expect((await agendar({escolha:{...escolha,conteudo:"outro"},para:segunda})).ok).toBe(false);
+    expect(await disparar(r.id,segunda)).toBe("enviado");
+    expect(enviadas[0]).toMatchObject({escolha,texto:"Olá, Pessoa!",conversationId:CONV_A});
+    expect(await disparar(r.id,segunda)).toBe("nada"); expect(enviadas).toHaveLength(1);
+  });
+  it("modelo sem recibo não repete, libera o estado quando o canal confirma",async()=>{
+    const r=await agendar({escolha:usarModelo()}); if(!r.ok) throw Error(r.codigo);
+    const enviar=vi.fn(async()=>({status:"sending",sent_at:null}));
+    expect(await disparar(r.id,AGORA,{enviar})).toBe("nao_enviado");
+    expect(await disparar(r.id,AGORA,{enviar})).toBe("nada");
+    expect(enviar).toHaveBeenCalledTimes(1);
+    const estado=async()=>(await listarMensagensC01(db.pool,{organizationId:ORG,conversationId:CONV_A,agora:segunda}))?.itens[0]?.situacao;
+    expect(await estado()).toBe("sem_confirmacao");
+    db.mensagens.set(r.id,{status:"delivered",sent_at:AGORA});expect(await estado()).toBe("enviada");
+  });
+  it("recusa no disparo o modelo alterado e o contato que mudou de número",async()=>{
+    const escolha=usarModelo(); const r=await agendar({escolha}); if (!r.ok) throw Error(r.codigo);
+    db.modelos[0]!.components=[{type:"BODY",text:"Conteúdo alterado."}];
+    expect(await disparar(r.id,AGORA)).toBe("nao_enviado");
+    expect(db.crons.get(r.id)?.last_error).toBe("nao_enviado:escolha_indisponivel");
+    db.modelos.length=0;
+    const outro=await agendar({escolha:usarModelo(),chave:CONTATO_B}); if (!outro.ok) throw Error(outro.codigo);
+    db.conversas.get(CONV_A)!.destino="outro";
+    expect(await disparar(outro.id,AGORA)).toBe("nao_enviado");
+    expect(db.crons.get(outro.id)?.last_error).toBe("nao_enviado:destino_mudou");
+    expect(enviadas).toHaveLength(0);
+  });
+  it("fora da janela aceita uma sequência formada apenas por modelos aprovados",async()=>{
+    const escolha=usarSequencia();
+    expect(await agendar({escolha,para:segunda})).toMatchObject({codigo:"depois_da_janela"});
+    db.sequencias[0]!.graph={nodes:[{type:"trigger"},{type:"action",config:{mode:"template"}},{type:"end"}]};
+    const r=await agendar({escolha,para:segunda});if(!r.ok)throw Error(r.codigo);
+    const iniciarSequencia=vi.fn(async()=>{});
+    expect(await disparar(r.id,segunda,{iniciarSequencia})).toBe("sequencia_iniciada");
+    expect(iniciarSequencia).toHaveBeenCalledTimes(1);
+  });
+  it("marca a inscrição uma vez, sem registrá-la como mensagem entregue",async()=>{
+    const escolha=usarSequencia();
+    const r=await agendar({escolha}); if (!r.ok) throw Error(r.codigo);
+    const iniciarSequencia=vi.fn(async()=>{});
+    expect(await disparar(r.id,AGORA,{iniciarSequencia})).toBe("sequencia_iniciada");
+    expect(await disparar(r.id,AGORA,{iniciarSequencia})).toBe("nada");
+    expect(iniciarSequencia).toHaveBeenCalledTimes(1);expect(enviadas).toHaveLength(0);
+    const lista=await listarMensagensC01(db.pool,{organizationId:ORG,conversationId:CONV_A,agora:AGORA});
+    expect(lista?.itens[0]).toMatchObject({escolha,situacao:"sequencia_iniciada",enviada_em:null});
+  });
+  it("cancela a sequência por resposta e recusa mudança de versão",async()=>{
+    const escolha=usarSequencia(); const r=await agendar({escolha}); if (!r.ok) throw Error(r.codigo);
+    db.conversas.get(CONV_A)!.last_inbound_at=AGORA;
+    const iniciarSequencia=vi.fn(async()=>{});
+    expect(await disparar(r.id,AGORA,{iniciarSequencia})).toBe("cancelado");
+    const outro=await agendar({escolha,chave:CONTATO_B}); if (!outro.ok) throw Error(outro.codigo);
+    db.sequencias[0]!.active_version_id=CONV_B;
+    expect(await disparar(outro.id,AGORA,{iniciarSequencia})).toBe("nao_enviado");
+    expect(iniciarSequencia).toHaveBeenCalledTimes(0);
+  });
+  it("uma chave encerrada não cancela o compromisso que se tentava trocar",async()=>{
+    const r=await agendar(); if (!r.ok) throw Error(r.codigo);
+    const outro=await agendar({substituirId:r.id,chave:CONTATO_B}); if (!outro.ok) throw Error(outro.codigo);
+    expect(await agendar({substituirId:outro.id})).toMatchObject({codigo:"chave_ja_usada"});
+    expect(db.crons.get(outro.id)?.enabled).toBe(true);
   });
 });
