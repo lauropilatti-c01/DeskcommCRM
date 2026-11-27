@@ -462,8 +462,16 @@ export function ConversationListItem({
                 className="h-4 px-1.5 text-[10px] font-medium"
               >
                 {t("Aguardando nossa resposta")}
-                {esperaDoSelo &&
-                  ` · ${formatDistanceToNowStrict(new Date(esperaDoSelo), { addSuffix: true, locale: localeDaData })}`}
+              </Badge>
+            )}
+            {/* (C01, -c01.39) O tempo em pílula própria: junto, o selo quebrava em duas linhas na coluna estreita. */}
+            {esperaDoSelo && (
+              <Badge
+                variant="warning"
+                data-testid="selo-tempo-de-espera"
+                className="h-4 px-1.5 text-[10px] font-medium"
+              >
+                {formatDistanceToNowStrict(new Date(esperaDoSelo), { addSuffix: true, locale: localeDaData })}
               </Badge>
             )}
             {/* O SELO DO EXEMPLO vem ANTES das etiquetas de propósito: a faixa

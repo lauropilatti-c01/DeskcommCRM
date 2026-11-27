@@ -137,7 +137,8 @@ function CartaoDoQuadro({
       automaticoDaOrg={dados.automaticoDaOrg}
       c01Rodape={
         (etapa || retorno || conversa.last_inbound_at) && (
-          <p className="mt-1 truncate text-[11px] text-text-muted" data-testid="rodape-do-cartao">
+          // (C01, -c01.39) Quebra a linha em vez de cortar: cortado, o "Cliente: HH:mm" sumia no fim.
+          <p className="mt-1 text-[11px] text-text-muted" data-testid="rodape-do-cartao">
             {etapa && `${t("Etapa:")} ${etapa}`}
             {etapa && retorno && " · "}
             {retorno && textoDoRetorno(retorno, t)}

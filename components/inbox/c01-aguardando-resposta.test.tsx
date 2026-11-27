@@ -114,13 +114,20 @@ describe("C01 — há quanto tempo aguarda (c01.39)", () => {
   it("conta desde awaiting_since, a mensagem mais antiga ainda sem resposta", () => {
     agora("2026-11-23T17:30:00.000Z");
     render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo, awaiting_since: "2026-11-23T17:05:00.000Z" }} {...props} />);
-    expect(screen.getByTestId("selo-aguardando-resposta")).toHaveTextContent("Aguardando nossa resposta · há 25 min");
+    expect(screen.getByTestId("selo-aguardando-resposta")).toHaveTextContent("Aguardando nossa resposta");
+    expect(screen.getByTestId("selo-tempo-de-espera")).toHaveTextContent("há 25 min");
   });
 
   it("sem awaiting_since, conta desde a última mensagem do cliente", () => {
     agora("2026-11-23T17:15:00.000Z");
     render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo, awaiting_since: null }} {...props} />);
-    expect(screen.getByTestId("selo-aguardando-resposta")).toHaveTextContent("há 10 min");
+    expect(screen.getByTestId("selo-tempo-de-espera")).toHaveTextContent("há 10 min");
+  });
+
+  it("sem pendência, sem tempo de espera", () => {
+    agora("2026-11-23T17:15:00.000Z");
+    render(<ConversationListItem conversation={{ ...comDona, ...respondemosPorUltimo }} {...props} />);
+    expect(screen.queryByTestId("selo-tempo-de-espera")).toBeNull();
   });
 });
 
