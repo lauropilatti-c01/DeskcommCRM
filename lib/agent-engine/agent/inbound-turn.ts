@@ -3,7 +3,7 @@ import { pedidoContinuacaoC01Schema, propostaContinuacaoC01Schema, type Proposta
 import { continuacaoDoTurnoHabilitada, gravarCandidaturaContinuacaoC01 } from "@/lib/followup/c01-continuacao-turno";
 import { completarConsultaOfertaC01, ofertasDaConsultaC01, origemDaOfertaEnviadaC01, type OfertaConsultadaC01 } from "@/lib/followup/c01-origem-oferta";
 import { lerPoliticaMatricula, prepararMatriculaUmaVez, reciboDaMatriculaSuprimida } from './c01-matricula-uma-vez';
-import { lerPassagemAposPreco, precoComLinkSaiu } from './c01-passagem-apos-preco';
+import { lerPassagemAposPreco, marcasDoPrecoComLink } from './c01-passagem-apos-preco';
 import { videosDaConsultaC01, origemDoVideoEnviadoC01, type VideoConsultadoC01 } from "@/lib/followup/c01-video-curso";
 import { lerJanelaDeFollowup } from './janela-de-followup';
 import { prospectingConversationContext } from "@/lib/prospecting/context";
@@ -4210,8 +4210,10 @@ async function executarTurnoDoAgente(
   // exata de cada uma — e só ela: o link de vídeo legítimo carrega um UUID.
   const urlsDaBase = new Set<string>();
   const ofertasConsultadasC01: OfertaConsultadaC01[] = [];
-  // (C01, -c01.39) Pedido 8: o preço com o link da consulta saiu neste turno.
-  let precoComLinkEnviado = false;
+  // (C01, -c01.39) Pedido 8: o link da oferta e o preço da consulta aceitos neste turno, na
+  // mesma bolha ou em bolhas separadas.
+  let linkDaOfertaAceito = false;
+  let precoAceito = false;
   const politicaMatricula = preview ? { enabled: false as const } : await lerPoliticaMatricula(pool, tenantId);
   const paginasMatricula = new Set<string>();
   // (C01) Biblioteca de imagens: política da organização lida uma vez por turno (desligada,
@@ -4332,7 +4334,9 @@ async function executarTurnoDoAgente(
     }
     // (C01, rodada 6) A pendência da recuperação que esta chave retomou sai da lista.
     if (resultado.kind !== 'unavailable') porRetomar.delete(resultado.idempotencyKey);
-    if (precoComLinkSaiu(origemOferta, resultado, preview !== undefined)) precoComLinkEnviado = true;
+    const marcas = marcasDoPrecoComLink(envio.body, origemOferta, resultado, preview !== undefined, valoresDaConsulta);
+    linkDaOfertaAceito ||= marcas.link;
+    precoAceito ||= marcas.preco;
     return resultado;
   };
   /**
@@ -8440,26 +8444,31 @@ async function executarTurnoDoAgente(
       );
     }
 
-    // (C01, -c01.39) Pedido 8: preço com link saiu e a chave da organização está ligada →
+    // (C01, -c01.39) Pedido 8: preço e link aceitos e a chave da organização ligada →
     // fila da equipe, sem dono e sem aviso ao lead. Depois da última bolha e do checkpoint.
-    if (precoComLinkEnviado && !passadoAoHumano && !passouParaAEquipe && (await lerPassagemAposPreco(pool, tenantId))) {
+    if (linkDaOfertaAceito && precoAceito && !passadoAoHumano && !passouParaAEquipe && (await lerPassagemAposPreco(pool, tenantId))) {
       try {
-        const briefing = montarBriefingDaPassagem({
-          checkpoint: await latestCheckpoint(pool, tenantId, leadId),
-          motivo: { codigo: 'critical_stage' },
-        });
-        await performHumanHandoff(
-          pool,
-          { tenantId, leadId, conversationId: input.conversationId },
-          {
-            reason: 'critical_stage',
-            conversationSummary: briefing.body,
-            passagem: { origem: 'runtime_nativo', motivoCodigo: 'critical_stage', briefing },
-            log: runLog,
-          },
-        );
-        passadoAoHumano = true;
-        runLog.info('passagem à equipe depois do preço com link (pedido 8)', { kind: liveJob().kind });
+        // Uma passagem só: a conversa que já foi para a equipe por outro caminho não passa de novo.
+        if (await isLeadInHandoff(pool, tenantId, leadId)) {
+          runLog.info('pedido 8: conversa já com a equipe, sem nova passagem', { kind: liveJob().kind });
+        } else {
+          const briefing = montarBriefingDaPassagem({
+            checkpoint: await latestCheckpoint(pool, tenantId, leadId),
+            motivo: { codigo: 'critical_stage' },
+          });
+          await performHumanHandoff(
+            pool,
+            { tenantId, leadId, conversationId: input.conversationId },
+            {
+              reason: 'critical_stage',
+              conversationSummary: briefing.body,
+              passagem: { origem: 'runtime_nativo', motivoCodigo: 'critical_stage', briefing },
+              log: runLog,
+            },
+          );
+          passadoAoHumano = true;
+          runLog.info('passagem à equipe depois do preço com link (pedido 8)', { kind: liveJob().kind });
+        }
       } catch (err) {
         // A resposta já saiu: refazer o turno não refaz a passagem (o preço volta `already_sent`).
         runLog.error('passagem depois do preço falhou', {
