@@ -70,6 +70,8 @@ export interface ContatoC01CP {
   is_anonymized: boolean | null;
   is_personal: boolean | null;
   is_merged_into: string | null;
+  /** (C01, -c01.39) Etiqueta "não chamar" no contato ou num negócio dele. */
+  nao_contatar?: boolean | null;
 }
 
 /** Restrição do contato que nenhuma liberação desfaz. `force_human` (trava de passagem) inclusive. */
@@ -78,6 +80,7 @@ export function restricaoDoContatoC01CP(c: ContatoC01CP): string | null {
   if (c.ai_opt_out) return "sempre_atendimento_humano";
   if (c.force_human) return "trava_de_passagem";
   if (c.is_anonymized || c.is_merged_into || c.is_personal) return "contato_restrito";
+  if (c.nao_contatar) return "nao_contatar";
   return null;
 }
 

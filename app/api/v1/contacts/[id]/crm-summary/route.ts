@@ -36,6 +36,7 @@ import { ok, fail } from "@/lib/api/wrappers";
 import { camposDoFunil, camposPorEscopo, settingsDoEmbed } from "@/lib/leads/campos-do-funil";
 import { motivosDoFunil } from "@/lib/leads/motivos-de-perda-do-funil";
 import { createClient } from "@/lib/supabase/server";
+import { temEtiquetaNaoContatar } from "@/lib/contacts/nao-contatar";
 import { nomesDosAtendentes } from "@/lib/users/nome-do-atendente";
 
 export const dynamic = "force-dynamic";
@@ -116,7 +117,7 @@ export async function GET(
     }
   })();
   const anuncios = await anunciosDoContato(supabase, contactId, contactScope);
-  const [leads, orders, activities, demandas, fatos, historico] = await Promise.all([
+  const [leads, orders, activities, demandas, fatos, historico, tagsDosNegocios] = await Promise.all([
     supabase
       .from("crm_leads")
       .select(LEAD_COLS)
@@ -155,11 +156,13 @@ export async function GET(
       .limit(5),
     supabase.from("lead_notes").select("id, headline, body").eq("contact_id", contactId).eq("organization_id", contactScope.organization_id).order("created_at", { ascending: false }).limit(20),
     supabase.from("demandas").select("id, desfecho, fechada_em").eq("contact_id", contactId).eq("organization_id", contactScope.organization_id).not("fechada_em", "is", null).order("fechada_em", { ascending: false }).limit(5),
+    // (C01, -c01.39) Etiqueta "não chamar" em QUALQUER negócio do contato (a lista acima corta em 3).
+    supabase.from("crm_leads").select("tags").eq("contact_id", contactId).eq("organization_id", contactScope.organization_id),
   ]);
 
   // A falha SOBE. Engolir aqui devolveria lista vazia ao cliente e recriaria,
   // do lado do servidor, exatamente a mentira que esta rota veio desfazer.
-  const falha = leads.error ?? orders.error ?? activities.error ?? demandas.error ?? fatos.error ?? historico.error;
+  const falha = leads.error ?? orders.error ?? activities.error ?? demandas.error ?? fatos.error ?? historico.error ?? tagsDosNegocios.error;
   if (falha) {
     return fail("internal_error", falha.message, 500, { requestId });
   }
@@ -186,6 +189,7 @@ export async function GET(
       })),
       demandas: demandas.data ?? [],
       fatos: fatos.data ?? [], historico: historico.data ?? [],
+      nao_contatar_no_negocio: (tagsDosNegocios.data ?? []).some((l) => temEtiquetaNaoContatar((l as { tags?: unknown[] }).tags)),
       ...anuncios,
     },
     { requestId },

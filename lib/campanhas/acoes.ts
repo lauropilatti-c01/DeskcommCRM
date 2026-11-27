@@ -24,6 +24,7 @@ import { baseLegalValida, motivoParaExcluir, recusouMarketing } from "./elegibil
 import { ehStatusDaCampanha, podeTransitar } from "./maquina-de-estados";
 import { prepararCampanha } from "./preparacao";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
+import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
 import { camposDoDestinatario } from "./consulta-de-audiencia";
 import { renderizar } from "./renderizador";
 import type { StatusDaCampanha } from "./tipos";
@@ -390,7 +391,7 @@ export async function testarAcao(
 
   const { data: contato } = await admin
     .from("contacts")
-    .select("id, name, display_name, phone_number, is_blocked, is_personal, is_anonymized, consent")
+    .select("id, name, display_name, phone_number, is_blocked, is_personal, is_anonymized, consent, tags")
     .eq("organization_id", c.organization_id)
     .eq("id", contactId)
     .maybeSingle();
@@ -411,6 +412,7 @@ export async function testarAcao(
     is_personal: boolean;
     is_anonymized: boolean;
     consent: unknown;
+    tags: string[] | null;
   };
 
   // O teste respeita os MESMOS vetos: mandar teste para quem pediu para parar
@@ -422,6 +424,7 @@ export async function testarAcao(
     pessoal: linha.is_personal === true,
     anonimizado: linha.is_anonymized,
     recusouMarketing: recusouMarketing(linha.consent),
+    naoContatar: await contatoNaoContatar(admin, c.organization_id, linha.id, linha.tags),
   });
   if (motivo) {
     return {

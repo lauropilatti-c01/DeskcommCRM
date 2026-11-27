@@ -279,3 +279,40 @@ describe("painel da conversa — Etapa do funil", () => {
     expect(screen.queryByTestId("inbox-etapa-do-negocio")).toBeNull();
   });
 });
+
+describe("(C01, -c01.39) aviso da etiqueta não chamar", () => {
+  const negocio = (tags: string[]): Linha => ({
+    id: "l-1", organization_id: ORG, contact_id: CONTATO, title: "Pedido", status: "open",
+    value_cents: null, currency: null, updated_at: "2026-09-26T12:00:00.000Z",
+    pipeline_id: "p-1", stage_id: "s-dados", custom_fields: {}, tags,
+    crm_pipelines: { name: "Pedidos", settings: {}, is_archived: false, etapas: [] },
+    crm_stages: { name: "Dados incompletos" },
+  });
+
+  it.each([
+    [["formulario-respondido", "nao-contatar"], true],
+    [["formulario-respondido"], false],
+  ] as const)("o resumo diz se algum negócio tem a etiqueta (%j → %s)", async (tags, esperado) => {
+    vi.mocked(createClient).mockResolvedValue(
+      bancoFalso({ contacts: [{ id: CONTATO, organization_id: ORG }], crm_leads: [negocio([...tags])] }) as never,
+    );
+    const { GET } = await import("@/app/api/v1/contacts/[id]/crm-summary/route");
+    const res = await GET(new NextRequest(`http://x/api/v1/contacts/${CONTATO}/crm-summary`), {
+      params: Promise.resolve({ id: CONTATO }),
+    });
+    expect(((await res.json()) as { data: { nao_contatar_no_negocio: boolean } }).data.nao_contatar_no_negocio).toBe(esperado);
+  });
+
+  it("o painel mostra o aviso só quando o resumo traz a etiqueta", async () => {
+    const comEtiqueta = resumo({ stage_id: "s-dados", etapas_do_funil: ETAPAS });
+    get.mockResolvedValue({ data: { ...comEtiqueta.data, nao_contatar_no_negocio: true } });
+    const { unmount } = renderPainel();
+    expect(await screen.findByText("Não chamar: envios automáticos desligados")).toBeTruthy();
+    unmount();
+
+    get.mockResolvedValue(resumo({ stage_id: "s-dados", etapas_do_funil: ETAPAS }));
+    renderPainel();
+    await screen.findByRole("combobox", { name: "Etapa do funil" });
+    expect(screen.queryByText("Não chamar: envios automáticos desligados")).toBeNull();
+  });
+});

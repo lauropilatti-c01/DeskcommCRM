@@ -17047,6 +17047,13 @@ export const DICIONARIO: Traducoes = {
   "Esta mensagem já saiu ou já foi cancelada.": { es: "Este mensaje ya salió o ya fue cancelado." },
   "o atendimento da empresa estava parado": { es: "la atención de la empresa estaba detenida" },
   "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo": { es: "el envío se interrumpió y puede haber salido; revisa la conversación antes de enviar de nuevo" },
+  // (C01, -c01.39) Etiqueta "não chamar".
+  "Contato marcado como não chamar: envio automático desligado.": { es: "El contacto está marcado como no llamar: el envío automático está desactivado." },
+  "Etiqueta não chamar: o envio automático fica desligado nesta conversa.": { es: "Etiqueta no llamar: el envío automático queda desactivado en esta conversación." },
+  "Não chamar: envios automáticos desligados": { es: "No llamar: envíos automáticos desactivados" },
+  "Este contato está marcado como não chamar. Nada foi agendado.": { es: "Este contacto está marcado como no llamar. No se programó nada." },
+  "o contato está marcado como não chamar": { es: "el contacto está marcado como no llamar" },
+  "Etiqueta não chamar: envios automáticos desligados": { es: "Etiqueta no llamar: envíos automáticos desactivados" },
 };
 
 /**

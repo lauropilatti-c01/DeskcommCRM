@@ -80,13 +80,14 @@ const sql = vi.fn(async (q: string, p: any[] = []) => {
   return { rows: [], rowCount: 0 };
 });
 
-function banco(o: { horasDesdeOLead?: number; escopos?: string[]; atribuidaA?: string | null; modo?: string | null; falhaEm?: string } = {}) {
+function banco(o: { horasDesdeOLead?: number; escopos?: string[]; atribuidaA?: string | null; modo?: string | null; falhaEm?: string; negocios?: any[]; tagsDoContato?: string[] } = {}) {
   const tables: Record<string, any[]> = {
     conversations: [CONV, CONV_B].map((id) => ({
       id, organization_id: ORG, contact_id: "contato", channel_session_id: "s", is_group: false, assigned_to_user_id: o.atribuidaA ?? null,
       last_inbound_at: new Date(+AGORA - (o.horasDesdeOLead ?? 2) * 3_600_000).toISOString(),
     })),
-    contacts: [{ id: "contato", organization_id: ORG, display_name: "Lead Teste", phone_number: "5511999990000", is_blocked: false, is_personal: false, is_anonymized: false }],
+    contacts: [{ id: "contato", organization_id: ORG, display_name: "Lead Teste", phone_number: "5511999990000", is_blocked: false, is_personal: false, is_anonymized: false, tags: o.tagsDoContato ?? [] }],
+    crm_leads: o.negocios ?? [],
     api_tokens: [{ id: TOKEN, organization_id: ORG, name: "Chave Teste", scopes: o.escopos ?? ["mcp:read", "followups:person", `pessoa:${U.u2}`], revoked_at: null }],
     organizations: [{ id: ORG, visibility_mode: o.modo ?? "own_and_unassigned" }],
     user_organizations: [
@@ -105,6 +106,8 @@ function banco(o: { horasDesdeOLead?: number; escopos?: string[]; atribuidaA?: s
         select: () => q,
         eq: (k: string, v: any) => (filtros.push((r) => r[k] === v), q),
         is: (k: string, v: any) => (filtros.push((r) => r[k] === v), q),
+        contains: (k: string, v: any[]) => (filtros.push((r) => v.every((x) => r[k]?.includes(x))), q),
+        limit: () => q,
         maybeSingle: async () => (o.falhaEm === table ? { data: null, error: { message: "leitura falhou" } } : { data: run().data[0] ?? null, error: null }),
         then: (ok: any, bad: any) => Promise.resolve(run()).then(ok, bad),
       };
@@ -213,6 +216,14 @@ describe("crm_agendar_retorno_da_equipe: quem pode pedir", () => {
 });
 
 describe("crm_agendar_retorno_da_equipe: o pedido", () => {
+  it("(c01.39) etiqueta não chamar no contato ou num negócio: não agenda", async () => {
+    for (const db of [banco({ tagsDoContato: ["nao-contatar"] }), banco({ negocios: [{ organization_id: ORG, contact_id: "contato", tags: ["nao-contatar"] }] })]) {
+      const r: any = await agendar.handler(pedido(), ctx(db));
+      expect(r).toMatchObject({ recusa: "nao_contatar", nenhum_agendamento_realizado: true });
+    }
+    expect(agenda).not.toHaveBeenCalled();
+  });
+
   it("fora das 24 h sem modelo: não agenda e explica", async () => {
     const r: any = await agendar.handler(pedido(), ctx(banco({ horasDesdeOLead: 30 })));
     expect(r).toMatchObject({ recusa: "precisa_modelo", nenhum_agendamento_realizado: true });

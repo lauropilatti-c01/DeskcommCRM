@@ -65,15 +65,19 @@ function bancoFalso() {
   const membros = new Map<string, string>([[AUTORA, "agent"], [OUTRA, "agent"]]);
   const mensagens = new Map<string, { status: string; sent_at: Date | null }>();
   let modo: string | null = null;
+  /** (c01.39) Contatos com a etiqueta "não chamar" (no contato ou num negócio, o SQL decide). */
+  const naoContatar = new Set<string>();
+  const sqls = new Map<string, string>();
   const nossa = (c: Cron) => c.payload.source === "c01_agendada";
   const query = async (sql: string, p: any[] = []) => {
     const marca = /c01:agendada:([a-z-]+)/.exec(sql)?.[1];
+    if (marca) sqls.set(marca, sql);
     switch (marca) {
       case "conversa": {
         const c = conversas.get(p[1]);
         if (!c) return { rows: [] };
         return {
-          rows: [{ ...c, is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false, boundary: { conversation_id: c.id, service_revision: 1 } }],
+          rows: [{ ...c, is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false, nao_contatar: naoContatar.has(c.contact_id), boundary: { conversation_id: c.id, service_revision: 1 } }],
         };
       }
       case "vivos":
@@ -121,6 +125,7 @@ function bancoFalso() {
             status: cv?.status ?? null, assigned_to_user_id: cv?.assigned_to_user_id ?? null,
             last_inbound_at: cv?.last_inbound_at ?? null, provider: cv?.provider ?? null,
             is_blocked: false, is_anonymized: false, is_merged_into: null, is_personal: false,
+            nao_contatar: naoContatar.has(c.contact_id),
             autor_papel: papel, autor_ativo: papel !== null, modo,
             msg_status: mensagens.get(c.id)?.status ?? null,
           }],
@@ -153,6 +158,8 @@ function bancoFalso() {
     conversas,
     membros,
     mensagens,
+    naoContatar,
+    sqls,
     setModo: (m: string | null) => (modo = m),
   };
 }
@@ -375,6 +382,34 @@ describe("no horário", () => {
     travaOcupada = true;
     await expect(disparar(a.id, at("2026-11-24T20:10:00Z"))).rejects.toThrow("c01_agendada_trava_ocupada");
     expect(enviadas).toHaveLength(0);
+  });
+});
+
+describe("(c01.39) etiqueta não chamar", () => {
+  it("recusa ao agendar e nada é gravado", async () => {
+    db.naoContatar.add(CONTATO_A);
+    expect(await agendar()).toEqual({ ok: false, codigo: "nao_contatar" });
+    expect(db.crons.size).toBe(0);
+    expect(db.sqls.get("conversa")).toMatch(/'nao-contatar' = any\(c\.tags\) or exists \(select 1 from crm_leads nc_l/);
+  });
+
+  it("a etiqueta entrou depois de agendar: no horário não sai e o motivo fica gravado", async () => {
+    const a = await agendar();
+    if (!a.ok) throw new Error("devia ter agendado");
+    db.naoContatar.add(CONTATO_A);
+    expect(await disparar(a.id, at("2026-11-24T20:10:00Z"))).toBe("nao_enviado");
+    expect(enviadas).toHaveLength(0);
+    expect(db.crons.get(a.id)!.last_error).toBe("nao_enviado:nao_contatar");
+    expect(db.sqls.get("no-envio")).toMatch(/'nao-contatar' = any\(c\.tags\)/);
+    const lista = await listarMensagensC01(db.pool, { organizationId: ORG, conversationId: CONV_A, agora: at("2026-11-24T20:11:00Z") });
+    expect(lista!.itens[0]).toMatchObject({ situacao: "nao_enviada", motivo: "nao_contatar" });
+  });
+
+  it("tirar a etiqueta libera o próximo agendamento", async () => {
+    db.naoContatar.add(CONTATO_A);
+    expect(await agendar()).toMatchObject({ ok: false, codigo: "nao_contatar" });
+    db.naoContatar.delete(CONTATO_A);
+    expect(await agendar()).toMatchObject({ ok: true });
   });
 });
 

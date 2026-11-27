@@ -22,6 +22,7 @@ function candidato(over: Partial<CandidatoDaAudiencia> = {}): CandidatoDaAudienc
     anonimizado: over.anonimizado ?? false,
     pessoal: over.pessoal ?? false,
     recusouMarketing: over.recusouMarketing ?? false,
+    naoContatar: over.naoContatar ?? false,
   };
 }
 
@@ -61,6 +62,13 @@ describe("vetos por pessoa", () => {
   it("anonimizado e recusa de marketing vetam", () => {
     expect(motivoParaExcluir(candidato({ anonimizado: true }))).toBe("anonimizado");
     expect(motivoParaExcluir(candidato({ recusouMarketing: true }))).toBe("recusou_marketing");
+  });
+
+  it("(c01.39) etiqueta não chamar veta com motivo próprio e sai como pulado", () => {
+    expect(motivoParaExcluir(candidato({ naoContatar: true }))).toBe("nao_contatar");
+    expect(statusDaSaida("nao_contatar")).toBe("skipped");
+    // Quem pediu para parar continua sendo opt-out.
+    expect(motivoParaExcluir(candidato({ naoContatar: true, bloqueado: true }))).toBe("opt_out");
   });
 
   it("telefone ausente, vazio ou fora do E.164 não vira envio", () => {

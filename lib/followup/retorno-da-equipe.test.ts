@@ -188,6 +188,7 @@ describe("retorno pedido pela equipe — conferência no envio", () => {
     ["bloqueado", linha({ is_blocked: true }), AGORA, "contato_restrito"],
     ["pediu para parar", linha({ ai_opt_out: true }), AGORA, "contato_restrito"],
     ["marcado como pessoal depois da prévia", linha({ is_personal: true }), AGORA, "contato_restrito"],
+    ["(c01.39) etiqueta não chamar depois de agendar", linha({ nao_contatar: true }), AGORA, "nao_contatar"],
     ["lead respondeu depois do pedido", linha({ last_inbound_at: new Date(+AGORA - H).toISOString() }), AGORA, "lead_respondeu_antes"],
     ["janela de 24 h fechou, sem modelo", linha({ last_inbound_at: new Date(+AGORA - 25 * H).toISOString() }), AGORA, "janela_fechada_sem_modelo"],
     ["negócio ganho", linha({ lead_status: "won" }), AGORA, "comprou"],
@@ -209,6 +210,12 @@ describe("retorno pedido pela equipe — conferência no envio", () => {
     const mesmoCanal = { ...fechada, channel_session_id: modelo.channel_session_id };
     expect(await conferir(linha({ ...mesmoCanal, phone_number: "5511888880000" }), p)).toEqual({ tipo: "nao_enviar", motivo: "modelo_ou_canal_mudou" });
     expect(await conferir(linha(mesmoCanal), p)).toMatchObject({ tipo: "enviar" });
+  });
+
+  it("(c01.39) a leitura do estado traz a etiqueta não chamar do contato e dos negócios", async () => {
+    const d: any = db(linha());
+    await conferirRetornoDaEquipeNoEnvio(d, escopo, { equipe: pedido(), promised_at: AGORA.toISOString() }, AGORA, compra("nao_comprou_confirmado"), AGENTE);
+    expect(d.query.mock.calls[0][0]).toMatch(/'nao-contatar' = any\(c\.tags\) or exists \(select 1 from crm_leads nc_l/);
   });
 
   it("outra conversa que não a do pedido não envia", async () => {

@@ -9335,5 +9335,11 @@
   "A mensagem está sendo enviada agora. Atualize em instantes para ver o resultado.": "The message is being sent now. Refresh shortly to see the result.",
   "Esta mensagem já saiu ou já foi cancelada.": "This message was already sent or cancelled.",
   "o atendimento da empresa estava parado": "the company's service was paused",
-  "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo": "the send was interrupted and may have gone out; check the conversation before sending again"
+  "o envio foi interrompido e pode ter saído; confira a conversa antes de mandar de novo": "the send was interrupted and may have gone out; check the conversation before sending again",
+  "Contato marcado como não chamar: envio automático desligado.": "Contact marked as do not contact: automatic sending is off.",
+  "Etiqueta não chamar: o envio automático fica desligado nesta conversa.": "Do-not-contact tag: automatic sending is off in this conversation.",
+  "Não chamar: envios automáticos desligados": "Do not contact: automatic messages off",
+  "Este contato está marcado como não chamar. Nada foi agendado.": "This contact is marked as do not contact. Nothing was scheduled.",
+  "o contato está marcado como não chamar": "the contact is marked as do not contact",
+  "Etiqueta não chamar: envios automáticos desligados": "Do-not-contact tag: automatic messages off"
 }

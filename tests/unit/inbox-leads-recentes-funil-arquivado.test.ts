@@ -43,9 +43,12 @@ function bancoFalso(tabelas: Record<string, Linha[]>) {
    * então o `.eq` de `orders` cairia DEPOIS do `.limit` de `crm_leads` e a
    * asserção de ordem falharia sem nenhum defeito no código.
    */
-  const trilhas: Record<string, string[]> = {};
+  // (C01, -c01.39) Uma trilha por CONSULTA: a rota agora lê `crm_leads` duas vezes (a lista e a
+  // etiqueta "não chamar"), e os `.eq` da segunda cairiam depois do `.limit` da primeira.
+  const trilhas: Record<string, string[][]> = {};
   const from = (tabela: string) => {
-    const trilha = (trilhas[tabela] ??= []);
+    const trilha: string[] = [];
+    (trilhas[tabela] ??= []).push(trilha);
     let linhas = [...(tabelas[tabela] ?? [])];
     let limite = Infinity;
     const chain = {
@@ -117,7 +120,7 @@ describe("crm-summary: leads recentes", () => {
     // funil arquivado para depois do `.limit` faria a rota pedir os 3 mais
     // recentes e SÓ ENTÃO descartar os arquivados: quem tem lead velho em funil
     // arquivado veria a lista encolher em vez de completar.
-    const trilha = banco.trilhas.crm_leads ?? [];
+    const trilha = (banco.trilhas.crm_leads ?? []).find((t) => t.includes("limit")) ?? [];
     expect(trilha.lastIndexOf("eq")).toBeLessThan(trilha.indexOf("limit"));
   });
 });

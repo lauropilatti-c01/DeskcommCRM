@@ -37,6 +37,8 @@ export interface ContatoParaDecidir {
   anonimizado: boolean;
   /** `consent.marketing.declined_at` — recusa REGISTRADA, diferente de ausência. */
   recusouMarketing: boolean;
+  /** (C01, -c01.39) Etiqueta "não chamar" (`lib/contacts/nao-contatar.ts`): sai como pulado. */
+  naoContatar: boolean;
 }
 
 /** O telefone que o canal aceita: E.164 com `+`, o mesmo CHECK de `contacts.phone_number`. */
@@ -55,6 +57,7 @@ export function motivoParaExcluir(c: ContatoParaDecidir): MotivoDeExclusao | nul
   if (c.pessoal) return "contato_pessoal";
   if (c.anonimizado) return "anonimizado";
   if (c.recusouMarketing) return "recusou_marketing";
+  if (c.naoContatar) return "nao_contatar";
   const telefone = c.telefone?.trim() ?? "";
   if (telefone === "") return "sem_telefone";
   if (!E164.test(telefone)) return "telefone_invalido";

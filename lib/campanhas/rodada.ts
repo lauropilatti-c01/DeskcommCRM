@@ -50,6 +50,7 @@ import { renderizar } from "./renderizador";
 import { escolherNumero, poolDaCampanha, type NumeroDisponivel } from "./rodizio";
 import { podeMandarAgora, proximaTentativa, type RitmoDaCampanha } from "./ritmo";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
+import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
 import { TEXTO_DA_EXCLUSAO } from "./tipos";
 
 export interface ResultadoDaRodada {
@@ -232,6 +233,7 @@ interface DestinatarioRow {
     is_personal: boolean;
     is_anonymized: boolean;
     consent: unknown;
+    tags: string[] | null;
   } | null;
 }
 
@@ -244,7 +246,7 @@ async function rodarUmaCampanha(
     .from("campaign_recipients")
     .select(
       "id, contact_id, recipient_address, rendered_body, " +
-        "contacts(id, name, display_name, phone_number, is_blocked, is_personal, is_anonymized, consent)",
+        "contacts(id, name, display_name, phone_number, is_blocked, is_personal, is_anonymized, consent, tags)",
     )
     .eq("campaign_id", campanha.id)
     .eq("status", "pending")
@@ -290,6 +292,7 @@ async function rodarUmaCampanha(
     pessoal: !!contato?.is_personal,
     anonimizado: !!contato?.is_anonymized,
     recusouMarketing: recusouMarketing(contato?.consent),
+    naoContatar: await contatoNaoContatar(admin, campanha.organization_id, alvo.contact_id, contato?.tags),
   });
   if (motivo) {
     await admin

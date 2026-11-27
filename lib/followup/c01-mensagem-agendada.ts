@@ -21,6 +21,7 @@ import { z } from "zod";
 import type { Queryable } from "@/lib/agent-engine/queue/queue";
 import { comTravaDeEfeito } from "@/lib/agent-engine/db/trava-de-efeito";
 import { estadoDaJanela } from "@/lib/channels/janela";
+import { sqlNaoContatar } from "@/lib/contacts/nao-contatar";
 import type pg from "pg";
 
 export const ORIGEM_AGENDADA = "c01_agendada";
@@ -179,6 +180,7 @@ export type ResultadoDoAgendamento =
       codigo:
         | "conversa_indisponivel"
         | "contato_restrito"
+        | "nao_contatar"
         | "ja_existe"
         | "outro_retorno"
         | "substituida_mudou"
@@ -198,6 +200,8 @@ interface ConversaParaAgendar {
   is_anonymized: boolean;
   is_merged_into: string | null;
   is_personal: boolean;
+  /** (C01, -c01.39) Etiqueta "não chamar": a hora marcada conta como envio automático. */
+  nao_contatar: boolean;
   boundary: Record<string, unknown> | null;
 }
 
@@ -209,6 +213,7 @@ async function lerConversa(
   const { rows } = await db.query(
     `/* c01:agendada:conversa */ select cv.id, cv.contact_id, cv.status, cv.last_inbound_at, cs.provider,
        c.is_blocked, c.is_anonymized, c.is_merged_into, coalesce(c.is_personal, false) as is_personal,
+       ${sqlNaoContatar("c")} as nao_contatar,
        public.fn_service_boundary(cv.organization_id, cv.id) as boundary
      from conversations cv
      join contacts c on c.organization_id = cv.organization_id and c.id = cv.contact_id
@@ -250,6 +255,7 @@ export async function agendarMensagemC01(
         return { ok: false, codigo: "conversa_indisponivel" } as const;
       if (cv.is_blocked || cv.is_anonymized || cv.is_merged_into || cv.is_personal)
         return { ok: false, codigo: "contato_restrito" } as const;
+      if (cv.nao_contatar) return { ok: false, codigo: "nao_contatar" } as const;
       const recusa = conferirHorario(
         input.para,
         input.agora,
@@ -481,6 +487,8 @@ export interface RetratoNoEnvio {
   is_anonymized: boolean | null;
   is_merged_into: string | null;
   is_personal: boolean | null;
+  /** (C01, -c01.39) A etiqueta entrou depois de agendar: não sai. */
+  nao_contatar: boolean | null;
   autor_papel: string | null;
   autor_ativo: boolean | null;
   modo: string | null;
@@ -521,6 +529,7 @@ export function decidirNoEnvio(
     return { tipo: "nao_enviar", motivo: "conversa_encerrada" };
   if (r.is_blocked || r.is_anonymized || r.is_merged_into || r.is_personal)
     return { tipo: "nao_enviar", motivo: "contato_restrito" };
+  if (r.nao_contatar) return { tipo: "nao_enviar", motivo: "nao_contatar" };
   // Assumida pela própria autora: envia. Por outra pessoa: não, nem se a autora for gestora.
   if (r.assigned_to_user_id && r.assigned_to_user_id !== a.criado_por_user_id)
     return { tipo: "nao_enviar", motivo: "outra_pessoa_assumiu" };
@@ -549,6 +558,7 @@ export async function lerRetratoNoEnvio(
     `/* c01:agendada:no-envio */ select j.cancelled_at, j.last_error, j.payload->'c01_agendada' as agendada,
        cv.id as conversa_id, cv.status, cv.assigned_to_user_id, cv.last_inbound_at, cs.provider,
        c.is_blocked, c.is_anonymized, c.is_merged_into, coalesce(c.is_personal, false) as is_personal,
+       ${sqlNaoContatar("c")} as nao_contatar,
        u.role as autor_papel, (u.user_id is not null) as autor_ativo, o.settings->>'visibility_mode' as modo,
        m.status as msg_status
      from cron_jobs j

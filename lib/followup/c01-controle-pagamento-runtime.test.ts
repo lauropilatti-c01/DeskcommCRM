@@ -115,6 +115,18 @@ describe("ligar", () => {
     expect(enroll).not.toHaveBeenCalled();
   });
 
+  it("(c01.39) etiqueta não chamar no contato ou num negócio: não liga e diz por quê", async () => {
+    const b = banco({ conversa: { nao_contatar: true } });
+    expect(await ligar(b.db, "controle")).toEqual({
+      ok: false, status: 409, code: "c01_nao_contatar",
+      message: "Etiqueta não chamar: o envio automático fica desligado nesta conversa.", details: undefined,
+    });
+    expect(await ligar(b.db, "pagamento")).toMatchObject({ ok: false, code: "c01_nao_contatar" });
+    expect(enroll).not.toHaveBeenCalled();
+    // A leitura da conversa traz a etiqueta do contato e a de qualquer negócio dele.
+    expect(b.de("conversa")[0]!.sql).toMatch(/'nao-contatar' = any\(c\.tags\) or exists \(select 1 from crm_leads nc_l/);
+  });
+
   it("um acompanhamento vivo por contato: outro fluxo vivo recusa com o nome dele", async () => {
     const b = banco({ conversa: { vivas: [{ id: ENR_B, pointer_id: "p", nome: "Oferta", status: "active", next_eval_at: null, last_error: null }] } });
     expect(await ligar(b.db, "controle")).toMatchObject({ ok: false, status: 409, code: "c01_outro_acompanhamento", details: { fluxo: "Oferta" } });

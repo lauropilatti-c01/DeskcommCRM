@@ -49,6 +49,7 @@ const DO_FORMULARIO: Recusa[] = [
 const RECUSAS: Record<Recusa, string> = {
   conversa_indisponivel: "Esta conversa não está aberta. Nada foi agendado.",
   contato_restrito: "Este contato não pode receber mensagens. Nada foi agendado.",
+  nao_contatar: "Este contato está marcado como não chamar. Nada foi agendado.",
   ja_existe: "Já há uma mensagem agendada nesta conversa. Reprograme ou cancele aquela antes.",
   outro_retorno: "Este contato já tem um retorno marcado. Nada foi agendado.",
   substituida_mudou:
