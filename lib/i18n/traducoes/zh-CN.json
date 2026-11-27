@@ -884,6 +884,7 @@
   "Etapas indisponíveis agora: as conversas aparecem em Sem etapa.": "阶段暂不可用:对话显示在“无阶段”中。",
   "Nenhuma conversa carregada nesta coluna.": "此列中没有已加载的对话。",
   "Etapa:": "阶段:",
+  "Cliente: {hora}": "客户:{hora}",
   "Pausado (atendimento humano)": "已暂停（人工客服）",
   "Pausado por uma pessoa": "已被人工暂停",
   "Coletando respostas do roteiro": "正在收集问卷回答",

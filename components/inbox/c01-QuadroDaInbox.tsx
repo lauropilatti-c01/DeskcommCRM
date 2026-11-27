@@ -27,6 +27,7 @@ import {
   type ColunaDoQuadro,
   type RetornoDoCartao,
 } from "@/lib/inbox/c01-quadro";
+import { dataEmBrasilia, horaEmBrasilia } from "@/lib/comercial-operacoes/regras";
 import { cn } from "@/lib/utils";
 
 import { ConversationList } from "./ConversationList";
@@ -78,6 +79,12 @@ function textoDoRetorno(r: RetornoDoCartao, t: (s: string) => string): string {
   return r.hora
     ? t("Retorno em {data} às {hora}").replace("{data}", data).replace("{hora}", r.hora)
     : t("Retorno em {data}").replace("{data}", data);
+}
+
+// (C01, -c01.39) Última mensagem do CLIENTE em Brasília: "HH:mm" hoje, "dd/MM HH:mm" em outro dia.
+function horaDoCliente(iso: string, agora: Date): string {
+  const quando = horaEmBrasilia(iso) ?? "";
+  return dataEmBrasilia(new Date(iso)) === dataEmBrasilia(agora) ? quando.slice(6) : quando;
 }
 
 export function QuadroDaInbox({
@@ -178,11 +185,14 @@ export function QuadroDaInbox({
             mostrarAtendente={mostrarAtendente}
             automaticoDaOrg={automaticoDaOrg.data}
             c01Rodape={
-              (etapa || retorno) && (
+              (etapa || retorno || conversa.last_inbound_at) && (
                 <p className="mt-1 truncate text-[11px] text-text-muted" data-testid="rodape-do-cartao">
                   {etapa && `${t("Etapa:")} ${etapa}`}
                   {etapa && retorno && " · "}
                   {retorno && textoDoRetorno(retorno, t)}
+                  {(etapa || retorno) && conversa.last_inbound_at && " · "}
+                  {conversa.last_inbound_at &&
+                    t("Cliente: {hora}").replace("{hora}", horaDoCliente(conversa.last_inbound_at, new Date()))}
                 </p>
               )
             }

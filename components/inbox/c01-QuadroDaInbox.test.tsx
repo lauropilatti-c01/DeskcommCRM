@@ -97,6 +97,21 @@ describe("C01 — quadro na Inbox", () => {
     expect(container.querySelector('[data-conversation-id="c-ganho"]')).toBeNull();
   });
 
+  it("o rodapé diz a hora da última mensagem do cliente, não a da nossa resposta mais nova (c01.39)", () => {
+    const q = consulta();
+    q.data.pages = [
+      { data: [pagina1[1]!, conv("c-ontem", "Eva", { etapa: "Em negociação" }, { last_inbound_at: "2026-11-23T21:15:00.000Z" })] },
+    ];
+    const { container } = montar(null, q);
+    fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
+    fireEvent.click(screen.getByTestId("coluna-negociacao"));
+    const rodape = (id: string) => within(container.querySelector(`[data-conversation-id="${id}"]`) as HTMLElement).getByTestId("rodape-do-cartao");
+    // Cliente às 09:00 de Brasília, nossa resposta às 10:00: vale a do cliente.
+    expect(rodape("c-negocia")).toHaveTextContent("Retorno hoje às 17:10 · Cliente: 09:00");
+    expect(rodape("c-negocia")).not.toHaveTextContent("10:00");
+    expect(rodape("c-ontem")).toHaveTextContent("Etapa: Em negociação · Cliente: 23/11 18:15");
+  });
+
   it("ao abrir uma conversa e voltar, a coluna escolhida se mantém", () => {
     const { rerender, props } = montar();
     fireEvent.click(screen.getByRole("button", { name: "Quadro" }));

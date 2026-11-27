@@ -8214,6 +8214,7 @@ export const DICIONARIO: Traducoes = {
   "Etapas indisponíveis agora: as conversas aparecem em Sem etapa.": { es: "Etapas no disponibles ahora: las conversaciones aparecen en Sin etapa." },
   "Nenhuma conversa carregada nesta coluna.": { es: "Ninguna conversación cargada en esta columna." },
   "Etapa:": { es: "Etapa:" },
+  "Cliente: {hora}": { es: "Cliente: {hora}" },
   Arquivada: { es: "Archivada" },
   "Aguardando o cliente": { es: "Esperando al cliente" },
 

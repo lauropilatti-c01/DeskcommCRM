@@ -5,7 +5,7 @@
  */
 import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PedidosDaIA } from "./PedidosDaIA";
 import { ConversationListItem } from "./ConversationListItem";
@@ -101,6 +101,26 @@ describe("C01 — Aguardando nossa resposta", () => {
     );
     expect(screen.getByTestId("selo-aguardando-resposta")).toBeInTheDocument();
     expect(botaoDaLinha(container).className).not.toContain("bg-amber-500/10");
+  });
+});
+
+describe("C01 — há quanto tempo aguarda (c01.39)", () => {
+  afterEach(() => vi.useRealTimers());
+  const agora = (iso: string) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(iso));
+  };
+
+  it("conta desde awaiting_since, a mensagem mais antiga ainda sem resposta", () => {
+    agora("2026-11-23T17:30:00.000Z");
+    render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo, awaiting_since: "2026-11-23T17:05:00.000Z" }} {...props} />);
+    expect(screen.getByTestId("selo-aguardando-resposta")).toHaveTextContent("Aguardando nossa resposta · há 25 min");
+  });
+
+  it("sem awaiting_since, conta desde a última mensagem do cliente", () => {
+    agora("2026-11-23T17:15:00.000Z");
+    render(<ConversationListItem conversation={{ ...comDona, ...clienteEscreveuPorUltimo, awaiting_since: null }} {...props} />);
+    expect(screen.getByTestId("selo-aguardando-resposta")).toHaveTextContent("há 10 min");
   });
 });
 
