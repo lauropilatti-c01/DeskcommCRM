@@ -6,6 +6,7 @@ import { createClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
 
 import { listConversationsHandler } from "@/app/api/v1/conversations/_handler";
+import { colunaDoQuadro, sinaisDaConversa } from "@/lib/inbox/c01-quadro";
 import { comSinaisDoQuadro } from "@/lib/inbox/c01-quadro-sinais";
 import { listConversationsQuerySchema } from "@/lib/schemas";
 import type { Conversation } from "@/lib/types/messaging";
@@ -97,6 +98,26 @@ describe("sinais do quadro, em lote", () => {
       conversa("c1", "p1"), conversa("c1-outro-canal", "p1"), conversa("c2", "p2"),
     ]);
     expect(r.map((c) => c.c01_quadro?.acompanhamento)).toEqual([true, false, true]);
+  });
+
+  it("inscrição de Pagamento leva o cartão para Aguardando Pagamento; a de Controle, não (c01.39)", async () => {
+    const { sb, da } = clienteFalso({
+      followup_enrollments: [
+        { contact_id: "p1", conversation_id: "c1", followup_flow_versions: { tipo: "pagamento" } },
+        { contact_id: "p2", conversation_id: "c2", followup_flow_versions: { tipo: "controle" } },
+        { contact_id: "p3", conversation_id: "c3", followup_flow_versions: null },
+      ],
+    });
+    const r = await comSinaisDoQuadro(sb, "empresa", [conversa("c1", "p1"), conversa("c2", "p2"), conversa("c3", "p3")]);
+    expect(r.map((c) => [c.c01_quadro?.acompanhamento, c.c01_quadro?.acompanhamento_de_pagamento])).toEqual([
+      [true, true], [true, false], [true, false],
+    ]);
+    expect(r.map((c) => colunaDoQuadro(sinaisDaConversa(c), new Date("2026-11-24T14:00:00Z")))).toEqual([
+      "aguardando_pagamento", "follow_up", "follow_up",
+    ]);
+    expect(da("followup_enrollments")[0]!.get("select")).toContain(
+      "followup_flow_versions(tipo:graph->settings->c01_acompanhamento->>kind)",
+    );
   });
 
   it("linha de um contato fora da página não vira cartão nem sinal", async () => {

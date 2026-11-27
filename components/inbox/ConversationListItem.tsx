@@ -235,6 +235,8 @@ export function ConversationListItem({
     encerrada: STATUS_ENCERRADOS.has(conversation.status),
     contatoFora: Boolean(c?.is_blocked) || Boolean(c?.is_anonymized),
   });
+  // (C01, -c01.39) Há quanto tempo o cliente espera, pela mesma régua da pílula da Fila.
+  const esperaDoSelo = aguarda ? esperaDaConversa(conversation) : null;
   const dot = COR_DO_COMANDO[comando.quem] ?? COR_DO_COMANDO.ninguem;
   // A cor sozinha não se explica: quem não decorou a tabela perguntava o que
   // cada bolinha queria dizer. A palavra é a de ROTULO_DO_COMANDO, o rótulo que
@@ -460,6 +462,16 @@ export function ConversationListItem({
                 className="h-4 px-1.5 text-[10px] font-medium"
               >
                 {t("Aguardando nossa resposta")}
+              </Badge>
+            )}
+            {/* (C01, -c01.39) O tempo em pílula própria: junto, o selo quebrava em duas linhas na coluna estreita. */}
+            {esperaDoSelo && (
+              <Badge
+                variant="warning"
+                data-testid="selo-tempo-de-espera"
+                className="h-4 px-1.5 text-[10px] font-medium"
+              >
+                {formatDistanceToNowStrict(new Date(esperaDoSelo), { addSuffix: true, locale: localeDaData })}
               </Badge>
             )}
             {/* O SELO DO EXEMPLO vem ANTES das etiquetas de propósito: a faixa

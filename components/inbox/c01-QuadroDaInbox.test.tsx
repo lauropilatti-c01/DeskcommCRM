@@ -7,11 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SinaisDoNegocio } from "@/lib/inbox/c01-quadro";
 
 import { conversaDeExemplo } from "./__fixtures__/conversa";
-import { C01ListaOuQuadro } from "./c01-QuadroDaInbox";
+import { C01ListaOuQuadro, C01QuadroLadoALado } from "./c01-QuadroDaInbox";
 
 vi.mock("@/hooks/ai/useAutomaticoAtivo", () => ({ useAutomaticoAtivo: () => ({ data: false }) }));
 vi.mock("@/hooks/channels/useChannelSessions", () => ({ useChannelSessions: () => ({ data: [] }) }));
-vi.mock("@/components/inbox/ConversationList", () => ({ ConversationList: () => <div data-testid="lista" /> }));
+const propsDaLista = vi.hoisted(() => ({ ultima: null as Record<string, unknown> | null }));
+vi.mock("@/components/inbox/ConversationList", () => ({
+  ConversationList: (p: Record<string, unknown>) => {
+    propsDaLista.ultima = p;
+    return <div data-testid="lista" />;
+  },
+}));
 
 const sinais = (o: Partial<SinaisDoNegocio>): SinaisDoNegocio => ({
   etapa: null, fechado: false, etiquetas_do_negocio: [], retornos: [], acompanhamento: false, acompanhamento_de_pagamento: false, ...o,
@@ -97,6 +103,21 @@ describe("C01 — quadro na Inbox", () => {
     expect(container.querySelector('[data-conversation-id="c-ganho"]')).toBeNull();
   });
 
+  it("o rodapé diz a hora da última mensagem do cliente, não a da nossa resposta mais nova (c01.39)", () => {
+    const q = consulta();
+    q.data.pages = [
+      { data: [pagina1[1]!, conv("c-ontem", "Eva", { etapa: "Em negociação" }, { last_inbound_at: "2026-11-23T21:15:00.000Z" })] },
+    ];
+    const { container } = montar(null, q);
+    fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
+    fireEvent.click(screen.getByTestId("coluna-negociacao"));
+    const rodape = (id: string) => within(container.querySelector(`[data-conversation-id="${id}"]`) as HTMLElement).getByTestId("rodape-do-cartao");
+    // Cliente às 09:00 de Brasília, nossa resposta às 10:00: vale a do cliente.
+    expect(rodape("c-negocia")).toHaveTextContent("Retorno hoje às 17:10 · Cliente: 09:00");
+    expect(rodape("c-negocia")).not.toHaveTextContent("10:00");
+    expect(rodape("c-ontem")).toHaveTextContent("Etapa: Em negociação · Cliente: 23/11 18:15");
+  });
+
   it("ao abrir uma conversa e voltar, a coluna escolhida se mantém", () => {
     const { rerender, props } = montar();
     fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
@@ -120,5 +141,61 @@ describe("C01 — quadro na Inbox", () => {
     montar(null, q);
     fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
     expect(screen.getByText("Etapas indisponíveis agora: as conversas aparecem em Sem etapa.")).toBeInTheDocument();
+  });
+});
+
+describe("C01 — quadro lado a lado no computador (c01.39)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-24T14:00:00.000Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("as oito colunas lado a lado, cada uma com o que está carregado nela; só do md para cima", () => {
+    render(<C01QuadroLadoALado listQuery={consulta() as never} selectedId={null} onSelect={vi.fn()} />);
+    const quadro = screen.getByTestId("quadro-lado-a-lado");
+    expect(quadro.className).toContain("hidden");
+    expect(quadro.className).toContain("md:flex");
+    const colunas = within(quadro).getAllByRole("region");
+    expect(colunas.map((c) => c.getAttribute("aria-label"))).toEqual([
+      "Alerta", "Abordagem", "Apresentação", "Negociação", "Aguardando Pagamento", "Follow-up", "Agendado", "Sem etapa",
+    ]);
+    expect(within(screen.getByTestId("coluna-larga-alerta")).getByRole("heading")).toHaveTextContent("1 carregada");
+    expect(within(screen.getByTestId("coluna-larga-abordagem")).getByRole("heading")).toHaveTextContent("0 carregadas");
+    expect(screen.getByTestId("contagem-do-quadro")).toHaveTextContent("Carregadas: 4 · Fora do quadro (Ganho ou Perdido): 1");
+    expect(screen.getByRole("button", { name: "Carregar mais" })).toBeInTheDocument();
+    // O seletor de uma coluna por vez é do celular: aqui não existe.
+    expect(screen.queryByRole("group", { name: "Colunas do quadro" })).toBeNull();
+  });
+
+  it("o clique no cartão abre a conversa; com ela aberta, o quadro fica montado e invisível", () => {
+    const onSelect = vi.fn();
+    const { container, rerender } = render(
+      <C01QuadroLadoALado listQuery={consulta() as never} selectedId={null} onSelect={onSelect} />,
+    );
+    fireEvent.click(container.querySelector('[data-conversation-id="c-agendado"]') as HTMLElement);
+    expect(onSelect).toHaveBeenCalledWith("c-agendado");
+    const antes = screen.getByTestId("quadro-lado-a-lado");
+    rerender(<C01QuadroLadoALado listQuery={consulta() as never} selectedId="c-agendado" onSelect={onSelect} />);
+    expect(screen.getByTestId("quadro-lado-a-lado")).toBe(antes);
+    expect(antes.className).toContain("invisible");
+  });
+
+  it("modo lista: a lista recebe as mesmas props de antes, sem nada do quadro", () => {
+    const q = consulta();
+    const onSelect = vi.fn();
+    render(<C01ListaOuQuadro listQuery={q as never} filters={{}} selectedId={null} onSelect={onSelect} quadro={false} onQuadro={vi.fn()} />);
+    expect(screen.getByTestId("lista")).toBeInTheDocument();
+    expect(propsDaLista.ultima).toEqual({ listQuery: q, filters: {}, selectedId: null, onSelect });
+  });
+
+  it("controlado de fora: o botão Quadro avisa quem manda, e o celular segue com o seletor", () => {
+    const onQuadro = vi.fn();
+    const props = { listQuery: consulta() as never, filters: {}, selectedId: null, onSelect: vi.fn() };
+    const { rerender } = render(<C01ListaOuQuadro {...props} quadro={false} onQuadro={onQuadro} />);
+    fireEvent.click(screen.getByRole("button", { name: "Quadro" }));
+    expect(onQuadro).toHaveBeenCalledWith(true);
+    rerender(<C01ListaOuQuadro {...props} quadro onQuadro={onQuadro} />);
+    expect(screen.getByRole("group", { name: "Colunas do quadro" })).toBeInTheDocument();
   });
 });

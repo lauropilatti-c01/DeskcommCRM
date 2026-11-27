@@ -20,7 +20,7 @@ import {
 } from "@/hooks/inbox/useConversationsRealtime";
 import { useConversation, isNotFound } from "@/hooks/inbox/useConversation";
 // C01: a lista ganha a opção de quadro, com as mesmas props (c01-QuadroDaInbox.tsx).
-import { C01ListaOuQuadro } from "./c01-QuadroDaInbox";
+import { C01ListaOuQuadro, C01QuadroLadoALado } from "./c01-QuadroDaInbox";
 import { BarraDeAcoesEmLote } from "./BarraDeAcoesEmLote";
 import { InboxFilters, type InboxFiltersValue, type InboxTab } from "./InboxFilters";
 import { ChatThread } from "./ChatThread";
@@ -236,6 +236,8 @@ export function InboxLayout({
   }, [tab, setFilterValue]);
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? idNaUrl);
+  // (C01, -c01.39) Lista ou Quadro: mora aqui porque o quadro largo ocupa a conversa e a ficha.
+  const [quadro, setQuadro] = useState(false);
   const ultimoIdNaUrl = useRef(idNaUrl);
   const [visibleIds, setVisibleIds] = useState<string[]>([]);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -770,6 +772,8 @@ export function InboxLayout({
         )}
         <div className="min-h-0 flex-1 overflow-hidden">
           <C01ListaOuQuadro
+            quadro={quadro}
+            onQuadro={setQuadro}
             listQuery={listQ}
             filters={filters}
             selectedId={selectedId}
@@ -841,6 +845,15 @@ export function InboxLayout({
                 </SheetContent>
               </Sheet>
             )}
+          </div>
+        )}
+        {/* (C01, -c01.39) No computador, a volta ao quadro largo, que ficou montado no mesmo lugar. */}
+        {quadro && selectedId && (
+          <div className="hidden items-center border-b border-border px-1 py-1 md:flex">
+            <Button variant="ghost" size="sm" className="h-9 gap-1 px-2 lg:h-7" onClick={() => handleSelect(null)}>
+              <CaretLeft size={16} />
+              {t("Voltar ao quadro")}
+            </Button>
           </div>
         )}
         {selectedConversation ? (
@@ -960,6 +973,17 @@ export function InboxLayout({
         )}
       </div>
 
+      {/* (C01, -c01.39) O quadro largo cobre a conversa e a ficha (da 2ª trilha ao fim):
+          posição absoluta numa área da grade, então não entra no fluxo das colunas. */}
+      {quadro && (
+        <C01QuadroLadoALado
+          listQuery={listQ}
+          selectedId={selectedId}
+          onSelect={handleSelect}
+          className="absolute inset-0 z-10 md:col-[2/-1]"
+        />
+      )}
+
       <div className="hidden h-full min-h-0 min-w-0 xl:block">
         <CRMSidePanel
           conversation={selectedConversation}
@@ -1002,7 +1026,7 @@ export function InboxLayout({
               className="w-px bg-border transition-colors group-hover:bg-primary group-focus-visible:bg-primary"
             />
           </span>
-          {faixa?.temFicha && !painelRecolhido && (
+          {faixa?.temFicha && !painelRecolhido && !(quadro && !selectedId) && (
             <span
               role="separator"
               aria-orientation="vertical"
