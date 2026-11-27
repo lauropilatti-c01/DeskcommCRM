@@ -62,6 +62,8 @@ export interface OpcoesDoDubleDoHandler {
   agente?: LinhaDoDuble | null | (() => LinhaDoDuble | null);
   /** (C01, -c01.39) Linhas de `crm_leads` (`contact_id`, `tags`) lidas pela etiqueta "não chamar". Padrão: `[]`. */
   negocios?: LinhaDoDuble[];
+  /** (C01, -c01.39) Etiquetas de `contacts` na releitura do último corte. Padrão: as do embed da conversa. */
+  tagsDoContatoNaHora?: () => unknown[] | null;
 }
 
 export interface RetornoDoDubleDoHandler {
@@ -369,7 +371,19 @@ export function criarDubleDoHandler(
         // de service role, que bypassa RLS). Encadeável SEM LIMITE de propósito:
         // um dublê que fixa a quantidade de `eq` quebra quando a consulta ganha
         // um filtro novo — com um erro que não fala do comportamento sob teste.
+        const releitura = {
+          eq: () => releitura,
+          maybeSingle: async () => ({
+            data: {
+              tags: opcoes.tagsDoContatoNaHora
+                ? opcoes.tagsDoContatoNaHora()
+                : ((opcoes.conversation as { contacts?: { tags?: unknown[] } } | undefined)?.contacts?.tags ?? null),
+            },
+            error: null,
+          }),
+        };
         return {
+          select: () => releitura,
           update: (patch: LinhaDoDuble) => {
             capturas.patches.contacts!.push(patch);
             return cadeiaAguardavel("contacts", capturas);

@@ -116,6 +116,68 @@ describe("sendMessageHandler × etiqueta não chamar", () => {
   });
 });
 
+describe("(c01.39) etiqueta que entra depois da entrada da porta (gravação, ritmo, espera)", () => {
+  function comCanal() {
+    vi.stubEnv("WAHA_API_BASE_URL", "http://127.0.0.1:1");
+    vi.stubEnv("WAHA_API_KEY", "ficticio");
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ id: "recibo" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it.each([
+    ["no contato", "contato"],
+    ["num negócio", "negocio"],
+  ] as const)("etiqueta %s durante a espera: o provedor não é chamado, a linha fica failed nao_contatar e o 403 sobe", async (_n, onde) => {
+    const fetchMock = comCanal();
+    let tagsAgora: string[] = [];
+    const negocios: Array<Record<string, unknown>> = [];
+    const { supabase, mensagens } = criarDubleDoHandler({
+      conversation: conversa(),
+      negocios,
+      tagsDoContatoNaHora: () => tagsAgora,
+    });
+    const ctx: HandlerCtx = {
+      ...automatico,
+      beforeExternalSend: async () => {
+        if (onde === "contato") tagsAgora = ["nao-contatar"];
+        else negocios.push({ organization_id: ORG, contact_id: CONTATO, tags: ["nao-contatar"] });
+      },
+    };
+    const erro = await sendMessageHandler(supabase, ctx, texto).catch((e: unknown) => e);
+    expect(erro).toMatchObject({ status: 403, details: { motivo: "nao_contatar" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mensagens).toHaveLength(1);
+    expect(mensagens[0]).toMatchObject({ status: "failed", error_code: "nao_contatar" });
+  });
+
+  it("o lembrete de compromisso (c01EnvioAutomatico, sem proactiveContext) também é relido no último corte", async () => {
+    const fetchMock = comCanal();
+    let tagsAgora: string[] = [];
+    const { supabase } = criarDubleDoHandler({ conversation: conversa(), tagsDoContatoNaHora: () => tagsAgora });
+    const lembrete: HandlerCtx = {
+      organization_id: ORG,
+      actor: { type: "webhook_source", id: "compromisso-1" },
+      requestId: "agenda-reminder:compromisso-1",
+      c01EnvioAutomatico: true,
+      beforeExternalSend: async () => {
+        tagsAgora = ["nao-contatar"];
+      },
+    };
+    const erro = await sendMessageHandler(supabase, lembrete, texto).catch((e: unknown) => e);
+    expect(erro).toMatchObject({ status: 403, details: { motivo: "nao_contatar" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("controle: sem a etiqueta, o envio automático chega ao provedor", async () => {
+    const fetchMock = comCanal();
+    const { supabase } = criarDubleDoHandler({ conversation: conversa() });
+    const msg = await sendMessageHandler(supabase, { ...automatico, beforeExternalSend: async () => {} }, texto);
+    expect(fetchMock).toHaveBeenCalled();
+    expect(msg.status).not.toBe("failed");
+  });
+});
+
 describe("ajudante da etiqueta", () => {
   it("compara normalizado e só aceita texto", () => {
     expect(temEtiquetaNaoContatar([" Nao-Contatar "])).toBe(true);

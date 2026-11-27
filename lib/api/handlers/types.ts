@@ -86,6 +86,8 @@ export interface HandlerCtx {
   meetingBooking?: MeetingBookingContext;
   internalMessageId?: string;
   proactiveContext?: ProactiveContext;
+  /** (C01, -c01.39) Envio automático sem `proactiveContext` (lembrete de compromisso): a porta confere a etiqueta "não chamar". */
+  c01EnvioAutomatico?: true;
   /** Trusted origin captured by the runtime, never request-body metadata. */
   serviceBoundary?: ServiceBoundary | null;
   /** Origem de evento derivado; não é campo de input público. */

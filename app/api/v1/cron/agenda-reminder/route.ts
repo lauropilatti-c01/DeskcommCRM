@@ -155,6 +155,7 @@ import {
   ehOperante,
   statusDaOrgEmbutida,
 } from "@/lib/organizacao/operante";
+import { ApiError } from "@/lib/api/types";
 import { contatoNaoContatar } from "@/lib/contacts/nao-contatar";
 
 export const dynamic = "force-dynamic";
@@ -776,6 +777,7 @@ async function handle(req: NextRequest): Promise<Response> {
           organization_id: org,
           actor: { type: "webhook_source", id: linha.id },
           requestId: `agenda-reminder:${linha.id}`,
+          c01EnvioAutomatico: true,
         },
         { conversation_id: conversaId, type: "text", body: corpo } as Parameters<
           typeof sendMessageHandler
@@ -789,6 +791,11 @@ async function handle(req: NextRequest): Promise<Response> {
       // sem ter saído: na reativação ele não volta, como o que venceu parado.
       if (err instanceof OrgNaoOperanteError) {
         pular("org_nao_operante");
+        continue;
+      }
+      // (C01, -c01.39) A etiqueta entrou durante o espaçamento ou a gravação: a porta recusou.
+      if (err instanceof ApiError && err.details?.motivo === "nao_contatar") {
+        pular("nao_contatar");
         continue;
       }
       const mensagem = err instanceof Error ? err.message : String(err);
